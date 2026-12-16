@@ -1,0 +1,61 @@
+# Escale Idle
+
+Jeu mobile Android de gestion d'aéroport en mode « idle ». Les passagers descendent de la navette, passent l'enregistrement puis la sûreté, s'arrêtent parfois au café, à la boutique ou au salon VIP, puis attendent en salle d'embarquement avant de monter dans l'avion. Chaque décollage rapporte des pièces, qu'on réinvestit pour accélérer le terminal, agrandir les avions et ouvrir de nouvelles lignes.
+
+Prototype 0.1 réalisé avec **Godot 4.8** (GDScript). Tous les graphismes sont dessinés en code : il n'y a encore aucun fichier d'image.
+
+## Ce qui marche déjà
+
+- **Simulation des passagers** : file d'attente, postes d'enregistrement et de sûreté, salle d'embarquement de 24 sièges, embarquement et rotation des avions.
+- **Améliorations par aéroport** en 3 onglets :
+  - Terminal : vitesse de marche, rapidité des agents, postes supplémentaires.
+  - Avion : prix du billet, nombre de sièges, durée de rotation.
+  - Commerces : chance qu'un passager s'arrête en boutique, montant du panier moyen.
+- **Zones commerciales à débloquer** : Café, Boutique, Salon VIP.
+- **Carte des lignes** : 6 aéroports (Lyon, Lisbonne, Marrakech, Montréal, Séoul, Sydney). Chaque aéroport a son propre multiplicateur de revenus et rapporte des gemmes à l'ouverture. Les aéroports qu'on quitte continuent de produire en arrière-plan.
+- **Équipage** : bonus globaux achetés avec des gemmes.
+- **Revenus/min**, boost ×2 pendant 3 minutes (emplacement prévu pour une pub récompensée), coffre de gemmes toutes les 4 h.
+- **Sauvegarde automatique** en JSON, avec des gains hors ligne (50 % des revenus, plafonnés à 3 h).
+
+## Lancer le jeu
+
+1. Installer [Godot 4.8](https://godotengine.org/download) (version standard, pas .NET).
+2. Ouvrir `project.godot` dans Godot, puis appuyer sur F5.
+
+## Obtenir l'APK Android
+
+La CI GitHub (`.github/workflows/android.yml`) lance d'abord le test de simulation, puis exporte un APK de debug. Pour le récupérer : onglet **Actions** du dépôt, choisir un run, puis télécharger l'artefact `escale-idle-apk`.
+
+Pour exporter en local : dans Godot, ouvrir *Éditeur → Gérer les modèles d'export* pour les installer, renseigner le SDK Android dans les paramètres de l'éditeur, puis faire *Projet → Exporter → Android*.
+
+## Tests
+
+```bash
+godot --headless --editor --quit           # import initial
+SIM_MINUTES=30 godot --headless -s tests/sim_test.gd
+```
+
+Ce test simule un joueur qui achète toujours l'amélioration la moins chère. Il affiche la progression minute par minute et échoue si l'économie se bloque.
+
+Pour faire une capture d'écran :
+
+```bash
+godot --resolution 720x1280 -- --screenshot=home.png --screen=home --wait=20
+```
+
+## Organisation du code
+
+| Fichier | Rôle |
+|---|---|
+| `scripts/game_data.gd` | Toutes les valeurs d'équilibrage : aéroports, améliorations, zones, équipage |
+| `scripts/game_state.gd` | Singleton `Game` : monnaies, achats, multiplicateurs, sauvegarde, hors ligne |
+| `scripts/airport_view.gd` | Simulation des passagers et des avions, et dessin du terminal |
+| `scripts/map_view.gd` | Carte des lignes |
+| `scripts/main.gd` | Interface (barre du haut, panneau d'améliorations, navigation) |
+
+## Pistes pour la suite
+
+- Remplacer le dessin en code par de vrais sprites, et ajouter sons et musique.
+- Brancher les publicités récompensées (boost ×2, gains hors ligne doublés) et les achats intégrés de gemmes.
+- Varier les plans de terminal selon l'aéroport, ajouter plusieurs portes et plusieurs avions.
+- Ajouter un tutoriel, des objectifs et des succès.

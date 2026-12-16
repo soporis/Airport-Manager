@@ -1,0 +1,578 @@
+extends Control
+## Interface principale, construite en code : barre du haut, 4 écrans, navigation du bas.
+
+const BG := Color("eef3f6")
+const INK := Color("2d3a4a")
+const MUTED := Color("7d8896")
+const TEAL := Color("1fb5a8")
+const CORAL := Color("ff7a59")
+const SAND := Color("ffd27d")
+const GEM := Color("9b6cff")
+
+var coin_label: Label
+var gem_label: Label
+var airport_label: Label
+var income_label: Label
+var passive_label: Label
+var boost_button: Button
+var airport_view: AirportView
+var map_view: MapView
+var screens: Dictionary = {}
+var nav_buttons: Dictionary = {}
+var upgrade_tab := "terminal"
+var tab_buttons: Dictionary = {}
+var cards_box: HBoxContainer
+var zone_buttons: Dictionary = {}
+var route_title: Label
+var route_info: Label
+var route_button: Button
+var crew_box: VBoxContainer
+var stats_label: Label
+var chest_button: Button
+var _refresh_timer := 0.0
+
+
+func _ready() -> void:
+	theme = _make_theme()
+	var bg := ColorRect.new()
+	bg.color = BG
+	bg.set_anchors_preset(Control.PRESET_FULL_RECT)
+	add_child(bg)
+
+	var root := VBoxContainer.new()
+	root.set_anchors_preset(Control.PRESET_FULL_RECT)
+	root.add_theme_constant_override("separation", 0)
+	add_child(root)
+
+	root.add_child(_build_top_bar())
+	var content := Control.new()
+	content.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	content.clip_contents = true
+	root.add_child(content)
+	screens["home"] = _build_home()
+	screens["routes"] = _build_routes()
+	screens["crew"] = _build_crew()
+	screens["stats"] = _build_stats()
+	for k in screens:
+		content.add_child(screens[k])
+		screens[k].set_anchors_preset(Control.PRESET_FULL_RECT)
+	root.add_child(_build_nav())
+
+	Game.changed.connect(_refresh)
+	Game.airport_changed.connect(_refresh_all)
+	_show("home")
+	_refresh_all()
+	if Game.offline_reward >= 1.0:
+		_show_offline_popup()
+	_maybe_screenshot()
+
+
+## Outil de dev : `godot -- --screenshot=chemin.png --screen=home --wait=8`
+func _maybe_screenshot() -> void:
+	var args := {}
+	for a in OS.get_cmdline_user_args():
+		var kv := a.trim_prefix("--").split("=", true, 1)
+		args[kv[0]] = kv[1] if kv.size() > 1 else ""
+	if not args.has("screenshot"):
+		return
+	if args.has("coins"):
+		Game.coins = float(args["coins"])
+	await get_tree().create_timer(float(args.get("wait", "6"))).timeout
+	_show(args.get("screen", "home"))
+	await get_tree().create_timer(0.5).timeout
+	await RenderingServer.frame_post_draw
+	get_viewport().get_texture().get_image().save_png(args["screenshot"])
+	get_tree().quit()
+
+
+func _process(delta: float) -> void:
+	_refresh_timer += delta
+	if _refresh_timer >= 0.25:
+		_refresh_timer = 0.0
+		_refresh()
+
+
+# --- Thème -----------------------------------------------------------------
+
+func _sb(c: Color, radius := 16, pad := 10) -> StyleBoxFlat:
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = c
+	sb.set_corner_radius_all(radius)
+	sb.content_margin_left = pad
+	sb.content_margin_right = pad
+	sb.content_margin_top = pad * 0.6
+	sb.content_margin_bottom = pad * 0.6
+	sb.anti_aliasing = true
+	return sb
+
+
+func _make_theme() -> Theme:
+	var t := Theme.new()
+	t.default_font_size = 22
+	t.set_color("font_color", "Label", INK)
+	t.set_stylebox("normal", "Button", _sb(TEAL))
+	t.set_stylebox("hover", "Button", _sb(TEAL.lightened(0.1)))
+	t.set_stylebox("pressed", "Button", _sb(TEAL.darkened(0.15)))
+	t.set_stylebox("disabled", "Button", _sb(Color("c4ccd6")))
+	t.set_stylebox("focus", "Button", StyleBoxEmpty.new())
+	for s in ["font_color", "font_hover_color", "font_pressed_color", "font_focus_color"]:
+		t.set_color(s, "Button", Color.WHITE)
+	t.set_color("font_disabled_color", "Button", Color("f4f6f8"))
+	t.set_stylebox("panel", "PanelContainer", _sb(Color.WHITE, 22, 14))
+	return t
+
+
+func _panel(c: Color = Color.WHITE, radius := 22) -> PanelContainer:
+	var p := PanelContainer.new()
+	p.add_theme_stylebox_override("panel", _sb(c, radius, 14))
+	return p
+
+
+func _label(text: String, size := 22, color := INK, align := HORIZONTAL_ALIGNMENT_LEFT) -> Label:
+	var l := Label.new()
+	l.text = text
+	l.add_theme_font_size_override("font_size", size)
+	l.add_theme_color_override("font_color", color)
+	l.horizontal_alignment = align
+	return l
+
+
+func _button(text: String, color := TEAL, size := 22) -> Button:
+	var b := Button.new()
+	b.text = text
+	b.add_theme_font_size_override("font_size", size)
+	if color != TEAL:
+		b.add_theme_stylebox_override("normal", _sb(color))
+		b.add_theme_stylebox_override("hover", _sb(color.lightened(0.1)))
+		b.add_theme_stylebox_override("pressed", _sb(color.darkened(0.15)))
+	return b
+
+
+# --- Barre du haut ---------------------------------------------------------
+
+func _build_top_bar() -> Control:
+	var m := MarginContainer.new()
+	for side in ["left", "right", "top", "bottom"]:
+		m.add_theme_constant_override("margin_" + side, 14)
+	m.add_theme_constant_override("margin_top", 36)
+	var h := HBoxContainer.new()
+	h.add_theme_constant_override("separation", 10)
+	m.add_child(h)
+	var coin_p := _panel(Color.WHITE, 20)
+	coin_label = _label("0", 26)
+	coin_p.add_child(_with_icon(coin_label, SAND))
+	h.add_child(coin_p)
+	var gem_p := _panel(Color.WHITE, 20)
+	gem_label = _label("0", 26)
+	gem_p.add_child(_with_icon(gem_label, GEM))
+	h.add_child(gem_p)
+	var spacer := Control.new()
+	spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	h.add_child(spacer)
+	var ap := _panel(INK, 20)
+	airport_label = _label("LYON", 24, Color.WHITE)
+	ap.add_child(airport_label)
+	h.add_child(ap)
+	return m
+
+
+func _with_icon(l: Label, c: Color) -> Control:
+	var h := HBoxContainer.new()
+	h.add_theme_constant_override("separation", 8)
+	var dot := Panel.new()
+	dot.custom_minimum_size = Vector2(24, 24)
+	dot.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	dot.add_theme_stylebox_override("panel", _sb(c, 12, 0))
+	h.add_child(dot)
+	h.add_child(l)
+	return h
+
+
+# --- Écran Aéroport ---------------------------------------------------------
+
+func _build_home() -> Control:
+	var v := VBoxContainer.new()
+	v.add_theme_constant_override("separation", 8)
+	airport_view = AirportView.new()
+	airport_view.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	airport_view.clip_contents = true
+	v.add_child(airport_view)
+
+	# Revenus/min + boost, en surimpression en haut à droite
+	var overlay := VBoxContainer.new()
+	overlay.set_anchors_preset(Control.PRESET_TOP_RIGHT)
+	overlay.position = Vector2(-230, 10)
+	overlay.custom_minimum_size = Vector2(216, 0)
+	overlay.add_theme_constant_override("separation", 6)
+	airport_view.add_child(overlay)
+	var ip := _panel(Color(1, 1, 1, 0.92), 16)
+	var iv := VBoxContainer.new()
+	iv.add_theme_constant_override("separation", 0)
+	iv.add_child(_label("REVENUS / MIN", 15, MUTED, HORIZONTAL_ALIGNMENT_CENTER))
+	income_label = _label("0", 28, INK, HORIZONTAL_ALIGNMENT_CENTER)
+	iv.add_child(income_label)
+	passive_label = _label("", 14, MUTED, HORIZONTAL_ALIGNMENT_CENTER)
+	iv.add_child(passive_label)
+	ip.add_child(iv)
+	overlay.add_child(ip)
+	boost_button = _button("Boost ×2", CORAL, 20)
+	boost_button.pressed.connect(func(): Game.activate_boost())
+	overlay.add_child(boost_button)
+
+	# Boutons d'ouverture des zones commerciales verrouillées
+	for z in GameData.ZONE_ORDER:
+		var b := _button("", SAND.darkened(0.25), 18)
+		b.pressed.connect(func(): Game.buy_zone(z))
+		airport_view.add_child(b)
+		zone_buttons[z] = b
+	airport_view.resized.connect(_place_zone_buttons, CONNECT_DEFERRED)
+
+	# Panneau d'améliorations
+	var panel := _panel(Color.WHITE, 26)
+	var pm := MarginContainer.new()
+	pm.add_theme_constant_override("margin_left", 8)
+	pm.add_theme_constant_override("margin_right", 8)
+	pm.add_child(panel)
+	v.add_child(pm)
+	var pv := VBoxContainer.new()
+	pv.add_theme_constant_override("separation", 10)
+	panel.add_child(pv)
+	var tabs := HBoxContainer.new()
+	tabs.add_theme_constant_override("separation", 8)
+	pv.add_child(tabs)
+	for t in [["terminal", "Terminal"], ["avion", "Avion"], ["commerces", "Commerces"]]:
+		var b := _button(t[1], TEAL, 20)
+		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		b.toggle_mode = true
+		b.pressed.connect(func(): _set_tab(t[0]))
+		tabs.add_child(b)
+		tab_buttons[t[0]] = b
+	var scroll := ScrollContainer.new()
+	scroll.custom_minimum_size = Vector2(0, 190)
+	scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	pv.add_child(scroll)
+	cards_box = HBoxContainer.new()
+	cards_box.add_theme_constant_override("separation", 10)
+	scroll.add_child(cards_box)
+	return v
+
+
+func _place_zone_buttons() -> void:
+	for z in zone_buttons:
+		var r: Rect2 = airport_view.zone_rects.get(z, Rect2())
+		var b: Button = zone_buttons[z]
+		b.size = Vector2(minf(r.size.x - 16, 180), 40)
+		b.position = Vector2(r.get_center().x - b.size.x * 0.5, r.end.y - 50)
+
+
+func _set_tab(t: String) -> void:
+	upgrade_tab = t
+	_rebuild_cards()
+
+
+func _rebuild_cards() -> void:
+	for c in cards_box.get_children():
+		c.queue_free()
+	for k in GameData.UPGRADE_ORDER:
+		if GameData.UPGRADES[k]["tab"] != upgrade_tab:
+			continue
+		var card := _panel(Color("f2f5f8"), 18)
+		card.custom_minimum_size = Vector2(212, 0)
+		card.set_meta("key", k)
+		var v := VBoxContainer.new()
+		v.add_theme_constant_override("separation", 4)
+		card.add_child(v)
+		v.add_child(_label(GameData.UPGRADES[k]["name"], 20))
+		var lvl := _label("", 17, MUTED)
+		lvl.name = "Lv"
+		v.add_child(lvl)
+		var eff := _label("", 19, TEAL.darkened(0.2))
+		eff.name = "Eff"
+		v.add_child(eff)
+		var b := _button("", TEAL, 22)
+		b.name = "Buy"
+		b.custom_minimum_size = Vector2(0, 52)
+		b.pressed.connect(func(): Game.buy_upgrade(k))
+		v.add_child(b)
+		cards_box.add_child(card)
+	for t in tab_buttons:
+		tab_buttons[t].button_pressed = t == upgrade_tab
+	_refresh()
+
+
+# --- Écran Lignes ------------------------------------------------------------
+
+func _build_routes() -> Control:
+	var v := VBoxContainer.new()
+	v.add_theme_constant_override("separation", 10)
+	map_view = MapView.new()
+	map_view.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	map_view.selected.connect(func(_id): _refresh_routes())
+	v.add_child(map_view)
+	var m := MarginContainer.new()
+	for side in ["left", "right", "bottom"]:
+		m.add_theme_constant_override("margin_" + side, 12)
+	v.add_child(m)
+	var p := _panel()
+	m.add_child(p)
+	var pv := VBoxContainer.new()
+	pv.add_theme_constant_override("separation", 8)
+	p.add_child(pv)
+	route_title = _label("", 30, INK, HORIZONTAL_ALIGNMENT_CENTER)
+	pv.add_child(route_title)
+	route_info = _label("", 19, MUTED, HORIZONTAL_ALIGNMENT_CENTER)
+	route_info.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	pv.add_child(route_info)
+	route_button = _button("", CORAL, 24)
+	route_button.custom_minimum_size = Vector2(0, 64)
+	route_button.pressed.connect(_on_route_pressed)
+	pv.add_child(route_button)
+	return v
+
+
+func _on_route_pressed() -> void:
+	var id := map_view.selected_id
+	if Game.is_open(id):
+		Game.travel_to(id)
+		_show("home")
+	elif Game.open_airport(id):
+		_show("home")
+
+
+func _refresh_routes() -> void:
+	var id := map_view.selected_id
+	var d := GameData.airport_def(id)
+	route_title.text = String(d["name"]).to_upper()
+	route_info.text = "Revenus ×%s   •   +%d gemmes à l'ouverture" % [GameData.fmt(d["mult"]), d["gems"]]
+	if id == Game.current_airport:
+		route_button.text = "Vous êtes ici"
+		route_button.disabled = true
+	elif Game.is_open(id):
+		route_button.text = "S'y rendre"
+		route_button.disabled = false
+	elif Game.can_open(id):
+		route_button.text = "Ouvrir la ligne  •  " + GameData.fmt(d["open_cost"])
+		route_button.disabled = Game.coins < d["open_cost"]
+	else:
+		route_button.text = "Ouvrez d'abord la ligne précédente"
+		route_button.disabled = true
+
+
+# --- Écran Équipage --------------------------------------------------------
+
+func _build_crew() -> Control:
+	var m := MarginContainer.new()
+	for side in ["left", "right", "top", "bottom"]:
+		m.add_theme_constant_override("margin_" + side, 16)
+	crew_box = VBoxContainer.new()
+	crew_box.add_theme_constant_override("separation", 14)
+	m.add_child(crew_box)
+	crew_box.add_child(_label("Équipage", 34))
+	crew_box.add_child(_label("Recrutez avec des gemmes. Les bonus s'appliquent à tous vos aéroports.", 19, MUTED))
+	crew_box.get_child(1).autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	for k in GameData.CREW_ORDER:
+		var p := _panel()
+		p.set_meta("key", k)
+		var h := HBoxContainer.new()
+		h.add_theme_constant_override("separation", 12)
+		p.add_child(h)
+		var av := Panel.new()
+		av.custom_minimum_size = Vector2(64, 64)
+		av.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		av.add_theme_stylebox_override("panel", _sb([CORAL, TEAL, GEM][GameData.CREW_ORDER.find(k)], 32, 0))
+		h.add_child(av)
+		var v := VBoxContainer.new()
+		v.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		v.add_child(_label(GameData.CREW[k]["name"], 24))
+		v.add_child(_label(GameData.CREW[k]["desc"], 18, MUTED))
+		var lv := _label("", 18, TEAL.darkened(0.2))
+		lv.name = "Lv"
+		v.add_child(lv)
+		h.add_child(v)
+		var b := _button("", GEM, 22)
+		b.name = "Buy"
+		b.custom_minimum_size = Vector2(130, 60)
+		b.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		b.pressed.connect(func(): Game.buy_crew(k))
+		h.add_child(b)
+		crew_box.add_child(p)
+	return m
+
+
+# --- Écran Stats -----------------------------------------------------------
+
+func _build_stats() -> Control:
+	var m := MarginContainer.new()
+	for side in ["left", "right", "top", "bottom"]:
+		m.add_theme_constant_override("margin_" + side, 16)
+	var v := VBoxContainer.new()
+	v.add_theme_constant_override("separation", 14)
+	m.add_child(v)
+	v.add_child(_label("Statistiques", 34))
+	var p := _panel()
+	stats_label = _label("", 22)
+	p.add_child(stats_label)
+	v.add_child(p)
+	chest_button = _button("", GEM, 20)
+	chest_button.custom_minimum_size = Vector2(0, 60)
+	chest_button.pressed.connect(func(): Game.open_chest())
+	v.add_child(chest_button)
+	var reset := _button("Réinitialiser la partie", Color("c0504d"), 20)
+	reset.pressed.connect(_confirm_reset)
+	v.add_child(reset)
+	return m
+
+
+func _confirm_reset() -> void:
+	var d := ConfirmationDialog.new()
+	d.dialog_text = "Effacer toute la progression ?"
+	d.ok_button_text = "Effacer"
+	d.cancel_button_text = "Annuler"
+	d.confirmed.connect(func(): Game.reset_game())
+	d.get_label().add_theme_color_override("font_color", Color.WHITE)
+	add_child(d)
+	d.popup_centered(Vector2i(560, 220))
+
+
+# --- Navigation ------------------------------------------------------------
+
+func _build_nav() -> Control:
+	var m := MarginContainer.new()
+	for side in ["left", "right", "top", "bottom"]:
+		m.add_theme_constant_override("margin_" + side, 10)
+	m.add_theme_constant_override("margin_bottom", 22)
+	var p := _panel(Color.WHITE, 26)
+	m.add_child(p)
+	var h := HBoxContainer.new()
+	h.add_theme_constant_override("separation", 6)
+	p.add_child(h)
+	for it in [["routes", "Lignes"], ["home", "Aéroport"], ["crew", "Équipage"], ["stats", "Stats"]]:
+		var b := Button.new()
+		b.text = it[1]
+		b.toggle_mode = true
+		b.custom_minimum_size = Vector2(0, 70)
+		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		b.add_theme_font_size_override("font_size", 21)
+		b.add_theme_stylebox_override("normal", _sb(Color.WHITE, 18))
+		b.add_theme_stylebox_override("hover", _sb(Color("f2f5f8"), 18))
+		b.add_theme_stylebox_override("pressed", _sb(Color("dff4f1"), 18))
+		b.add_theme_stylebox_override("hover_pressed", _sb(Color("dff4f1"), 18))
+		for s in ["font_color", "font_hover_color"]:
+			b.add_theme_color_override(s, MUTED)
+		b.add_theme_color_override("font_pressed_color", TEAL.darkened(0.2))
+		b.add_theme_color_override("font_hover_pressed_color", TEAL.darkened(0.2))
+		b.pressed.connect(func(): _show(it[0]))
+		h.add_child(b)
+		nav_buttons[it[0]] = b
+	return m
+
+
+func _show(name_: String) -> void:
+	for k in screens:
+		screens[k].visible = k == name_
+		nav_buttons[k].button_pressed = k == name_ if nav_buttons.has(k) else false
+	if name_ == "routes":
+		map_view.selected_id = Game.current_airport
+		# Présélectionne la prochaine ligne à ouvrir
+		for a in GameData.AIRPORTS:
+			if Game.can_open(a["id"]):
+				map_view.selected_id = a["id"]
+				break
+		_refresh_routes()
+	_refresh()
+
+
+# --- Rafraîchissement ------------------------------------------------------
+
+func _refresh_all() -> void:
+	_rebuild_cards()
+	_place_zone_buttons()
+	_refresh()
+
+
+func _refresh() -> void:
+	if coin_label == null:
+		return
+	coin_label.text = GameData.fmt(Game.coins)
+	gem_label.text = str(Game.gems)
+	airport_label.text = String(Game.airport_def()["name"]).to_upper()
+	income_label.text = GameData.fmt(Game.income_per_min)
+	var passive := Game.passive_income_per_min() * Game.boost_mult()
+	passive_label.visible = passive > 0.0
+	passive_label.text = "+%s autres aéroports" % GameData.fmt(passive)
+	var t := Game.now()
+	if Game.boost_active():
+		boost_button.text = "×2 actif  %s" % _mmss(Game.boost_until - t)
+		boost_button.disabled = true
+	elif t < Game.boost_ready_at:
+		boost_button.text = "Boost dans %s" % _mmss(Game.boost_ready_at - t)
+		boost_button.disabled = true
+	else:
+		boost_button.text = "Boost ×2 (3 min)"
+		boost_button.disabled = false
+	for z in zone_buttons:
+		var b: Button = zone_buttons[z]
+		b.visible = not Game.zone_open(z)
+		b.text = "Ouvrir  " + GameData.fmt(Game.zone_cost(z))
+		b.disabled = Game.coins < Game.zone_cost(z)
+	for card in cards_box.get_children():
+		if not card.has_meta("key"):
+			continue
+		var k: String = card.get_meta("key")
+		var lv: Label = card.find_child("Lv", true, false)
+		var eff: Label = card.find_child("Eff", true, false)
+		var b: Button = card.find_child("Buy", true, false)
+		lv.text = "Niv. %d / %d" % [Game.lv(k), GameData.UPGRADES[k]["max"]]
+		if Game.upgrade_maxed(k):
+			eff.text = "Maximum atteint"
+			b.text = "MAX"
+			b.disabled = true
+		else:
+			eff.text = GameData.upgrade_label(k, Game.lv(k))
+			b.text = GameData.fmt(Game.upgrade_cost(k))
+			b.disabled = Game.coins < Game.upgrade_cost(k)
+	for p in crew_box.get_children():
+		if not p.has_meta("key"):
+			continue
+		var k: String = p.get_meta("key")
+		var lv: Label = p.find_child("Lv", true, false)
+		var b: Button = p.find_child("Buy", true, false)
+		lv.text = "Niv. %d / %d" % [Game.crew_lv(k), GameData.CREW[k]["max"]]
+		if Game.crew_maxed(k):
+			b.text = "MAX"
+			b.disabled = true
+		else:
+			var c := GameData.crew_cost(k, Game.crew_lv(k))
+			b.text = "%d gemmes" % c
+			b.disabled = Game.gems < c
+	stats_label.text = "Passagers transportés : %s\nVols : %s\nPièces gagnées : %s\nAéroports ouverts : %d / %d" % [
+		GameData.fmt(Game.stats["pax"]), GameData.fmt(Game.stats["flights"]), GameData.fmt(Game.stats["earned"]),
+		Game.airports.size(), GameData.AIRPORTS.size()]
+	if Game.chest_ready():
+		chest_button.text = "Ouvrir le coffre : +%d gemmes" % GameData.CHEST_GEMS
+		chest_button.disabled = false
+	else:
+		chest_button.text = "Prochain coffre dans %s" % _mmss(Game.chest_ready_at - t)
+		chest_button.disabled = true
+	if screens.has("routes") and screens["routes"].visible:
+		_refresh_routes()
+
+
+func _mmss(s: float) -> String:
+	var n := maxi(0, int(s))
+	if n >= 3600:
+		return "%dh%02d" % [n / 3600, (n % 3600) / 60]
+	return "%d:%02d" % [n / 60, n % 60]
+
+
+func _show_offline_popup() -> void:
+	var d := AcceptDialog.new()
+	d.title = "Bon retour !"
+	d.dialog_text = "Pendant votre absence (%s), vos terminaux ont rapporté\n%s pièces." % [
+		_mmss(Game.offline_seconds), GameData.fmt(Game.offline_reward)]
+	d.ok_button_text = "Récupérer"
+	d.confirmed.connect(func(): Game.claim_offline())
+	d.canceled.connect(func(): Game.claim_offline())
+	d.get_label().add_theme_color_override("font_color", Color.WHITE)
+	add_child(d)
+	d.popup_centered(Vector2i(600, 260))
