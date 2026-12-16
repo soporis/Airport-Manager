@@ -1,0 +1,85 @@
+extends SceneTree
+## Test de fumée headless : simule ~20 minutes de jeu avec un joueur "glouton"
+## qui achète toujours l'amélioration la moins chère, puis vérifie la progression.
+## Lancer : godot --headless -s tests/sim_test.gd
+
+var _frames := 0
+
+
+func _initialize() -> void:
+	var game = root.get_node("Game")
+	root.size = Vector2i(720, 1280)
+	game.disable_save = true
+	game.reset_game()
+	var main = load("res://scenes/main.tscn").instantiate()
+	root.add_child(main)
+
+
+func _process(_delta: float) -> bool:
+	_frames += 1
+	if _frames < 3:
+		return false
+	var game = root.get_node("Game")
+	var main = root.get_node("Main")
+	var view = main.airport_view
+	view.set_process(false)
+	var dt := 1.0 / 30.0
+	var minutes := int(OS.get_environment("SIM_MINUTES")) if OS.get_environment("SIM_MINUTES") != "" else 20
+	var ok := true
+	for m in minutes:
+		var before: float = game.stats["earned"]
+		for i in 60 * 30:
+			view.step(dt)
+			game.time_offset += dt
+			game._process(dt)
+			if i % 30 == 0:
+				_greedy_buy(game)
+		print("min %2d | %-9s | coins %-8s | gagné/min %-8s | vols %d | pax %d | pax en terminal %d" % [
+			m + 1, game.current_airport, GameData.fmt(game.coins), GameData.fmt(game.stats["earned"] - before),
+			game.stats["flights"], game.stats["pax"], view.pax.size()])
+		if OS.get_environment("SIM_DEBUG") != "":
+			var counts := {}
+			for p in view.pax:
+				counts[p.state] = counts.get(p.state, 0) + 1
+			print("   etats ", counts, " size ", view.size, " plane ", view.plane_state, " onboard ", view.plane_onboard, " boarding ", view.plane_boarding)
+	if game.stats["flights"] < 10:
+		push_error("Trop peu de vols : %d" % game.stats["flights"])
+		ok = false
+	if game.stats["earned"] <= 1000.0:
+		push_error("Revenus trop faibles")
+		ok = false
+	# Sauvegarde : aller-retour JSON
+	var d: Dictionary = JSON.parse_string(JSON.stringify(game.to_dict()))
+	var coins: float = game.coins
+	game.from_dict(d)
+	if absf(game.coins - coins) > 0.01:
+		push_error("Sauvegarde incohérente")
+		ok = false
+	print("RESULTAT: ", "OK" if ok else "ECHEC")
+	quit(0 if ok else 1)
+	return true
+
+
+func _greedy_buy(game) -> void:
+	for _n in 5:
+		# Ouvrir la ligne suivante si possible
+		for a in GameData.AIRPORTS:
+			if game.can_open(a["id"]) and game.coins >= a["open_cost"]:
+				game.open_airport(a["id"])
+		var best := ""
+		var best_cost := INF
+		for k in GameData.UPGRADE_ORDER:
+			if not game.upgrade_maxed(k) and game.upgrade_cost(k) < best_cost:
+				best_cost = game.upgrade_cost(k)
+				best = k
+		var zone := ""
+		for z in GameData.ZONE_ORDER:
+			if not game.zone_open(z) and game.zone_cost(z) < best_cost:
+				best_cost = game.zone_cost(z)
+				zone = z
+		if best_cost > game.coins:
+			return
+		if zone != "":
+			game.buy_zone(zone)
+		else:
+			game.buy_upgrade(best)
