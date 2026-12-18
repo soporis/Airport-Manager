@@ -11,7 +11,9 @@ Prototype 0.1 réalisé avec **Godot 4.8** (GDScript). Tous les graphismes sont 
   - Terminal : vitesse de marche, rapidité des agents, postes supplémentaires.
   - Avion : prix du billet, nombre de sièges, durée de rotation.
   - Commerces : chance qu'un passager s'arrête en boutique, montant du panier moyen.
-- **Zones commerciales à débloquer** : Café, Boutique, Salon VIP.
+- **Plusieurs portes et plusieurs avions** : l'amélioration « Nouvelle porte » (onglet Avion) ajoute une porte et un avion, jusqu'à 2 portes à Lyon et Lisbonne et 3 ailleurs. Plus il y a de portes, plus la navette amène de passagers. Les avions des lignes lointaines sont plus grands et ont plus de sièges.
+- **Un plan par aéroport** : couleurs propres, plan inversé une fois sur deux, et 3 zones commerciales différentes dans chaque aéroport (Salon de thé et Artisanat à Marrakech, Aire de jeux à Montréal, Duty free et Spa à Séoul…). Les vols internationaux (Marrakech et au-delà) ajoutent un contrôle des passeports après la sûreté.
+- **Événements à toucher** : de temps en temps, une bulle apparaît dans le terminal pendant 12 secondes. Passager VIP et Bagage oublié rapportent des pièces (ou parfois 2 gemmes pour le bagage). Un Retard bloque le départ d'un avion jusqu'à ce qu'on le règle.
 - **Carte des lignes** : 6 aéroports (Lyon, Lisbonne, Marrakech, Montréal, Séoul, Sydney). Chaque aéroport a son propre multiplicateur de revenus et rapporte des gemmes à l'ouverture. Les aéroports qu'on quitte continuent de produire en arrière-plan.
 - **Équipage** : bonus globaux achetés avec des gemmes.
 - **Revenus/min**, boost ×2 pendant 3 minutes (emplacement prévu pour une pub récompensée), coffre de gemmes toutes les 4 h.
@@ -41,7 +43,10 @@ Pour faire une capture d'écran :
 
 ```bash
 godot --resolution 720x1280 -- --screenshot=home.png --screen=home --wait=20
+# Options : --airport=marrakech --gates=3 --zones (ouvre les zones), --coins=5000
 ```
+
+Le mode capture ne modifie pas la sauvegarde.
 
 ## Organisation du code
 
@@ -57,5 +62,4 @@ godot --resolution 720x1280 -- --screenshot=home.png --screen=home --wait=20
 
 - Remplacer le dessin en code par de vrais sprites, et ajouter sons et musique.
 - Brancher les publicités récompensées (boost ×2, gains hors ligne doublés) et les achats intégrés de gemmes.
-- Varier les plans de terminal selon l'aéroport, ajouter plusieurs portes et plusieurs avions.
 - Ajouter un tutoriel, des objectifs et des succès.

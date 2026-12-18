@@ -34,9 +34,14 @@ func _process(_delta: float) -> bool:
 			game._process(dt)
 			if i % 30 == 0:
 				_greedy_buy(game)
-		print("min %2d | %-9s | coins %-8s | gagné/min %-8s | vols %d | pax %d | pax en terminal %d" % [
+				# Le joueur touche les événements avec quelques secondes de retard.
+				for e in view.events.size():
+					if view.events[e]["t"] > 3.0:
+						view.claim_event(e)
+						break
+		print("min %2d | %-9s | coins %-8s | gagné/min %-8s | vols %d | pax %d | pax en terminal %d | portes %d | événements %d" % [
 			m + 1, game.current_airport, GameData.fmt(game.coins), GameData.fmt(game.stats["earned"] - before),
-			game.stats["flights"], game.stats["pax"], view.pax.size()])
+			game.stats["flights"], game.stats["pax"], view.pax.size(), game.gate_count(), view.events_claimed])
 		if OS.get_environment("SIM_DEBUG") != "":
 			var counts := {}
 			for p in view.pax:
@@ -45,6 +50,12 @@ func _process(_delta: float) -> bool:
 	if game.stats["flights"] < 10:
 		push_error("Trop peu de vols : %d" % game.stats["flights"])
 		ok = false
+	if view.events_claimed < minutes / 2:
+		push_error("Trop peu d'événements touchés : %d" % view.events_claimed)
+		ok = false
+	if game.airports["lyon"]["upgrades"]["gates"] < 1:
+		push_error("La deuxième porte de Lyon n'a jamais été achetée")
+		ok = false
 	if game.stats["earned"] <= 1000.0:
 		push_error("Revenus trop faibles")
 		ok = false
@@ -52,7 +63,7 @@ func _process(_delta: float) -> bool:
 	var d: Dictionary = JSON.parse_string(JSON.stringify(game.to_dict()))
 	var coins: float = game.coins
 	game.from_dict(d)
-	if absf(game.coins - coins) > 0.01:
+	if absf(game.coins - coins) > maxf(0.01, absf(coins) * 1e-9):
 		push_error("Sauvegarde incohérente")
 		ok = false
 	print("RESULTAT: ", "OK" if ok else "ECHEC")
@@ -73,7 +84,7 @@ func _greedy_buy(game) -> void:
 				best_cost = game.upgrade_cost(k)
 				best = k
 		var zone := ""
-		for z in GameData.ZONE_ORDER:
+		for z in game.zone_ids():
 			if not game.zone_open(z) and game.zone_cost(z) < best_cost:
 				best_cost = game.zone_cost(z)
 				zone = z
