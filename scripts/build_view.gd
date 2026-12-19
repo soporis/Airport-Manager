@@ -12,7 +12,9 @@ const LANE_WEIGHT := 4.0
 const C_OK := Color(0.2, 0.75, 0.45, 0.38)
 const C_BAD := Color(0.9, 0.25, 0.2, 0.38)
 
-var cs := 0.0                    # taille d'une case en pixels (0 tant que pas de mise en page)
+var cs := 0.0                    # largeur d'une case en pixels (0 tant que pas de mise en page)
+var ch := 0.0                    # hauteur d'une case
+var csv := Vector2()             # taille d'une case (cs, ch) : la grille remplit tout le terminal
 var gorig := Vector2()           # coin haut-gauche de la grille
 var cells := PackedInt32Array()  # état de chaque case (Cell)
 var astar := AStarGrid2D.new()
@@ -66,11 +68,11 @@ func _in_grid(c: Vector2i) -> bool:
 
 
 func cell_center(c: Vector2i) -> Vector2:
-	return gorig + (Vector2(c) + Vector2(0.5, 0.5)) * cs
+	return gorig + (Vector2(c) + Vector2(0.5, 0.5)) * csv
 
 
 func cell_at(pos: Vector2) -> Vector2i:
-	var c := Vector2i(floori((pos.x - gorig.x) / cs), floori((pos.y - gorig.y) / cs))
+	var c := Vector2i(floori((pos.x - gorig.x) / cs), floori((pos.y - gorig.y) / ch))
 	return c.clamp(Vector2i.ZERO, Vector2i(GameData.GRID_COLS - 1, GameData.GRID_ROWS - 1))
 
 
@@ -198,9 +200,11 @@ func find_spot(k: String, skip = null) -> Variant:
 func _layout_interior() -> void:
 	var t := terminal_rect
 	var top := t.position.y + CORRIDOR_H + 2.0
-	cs = floorf(minf((t.size.x - 16.0) / GameData.GRID_COLS, (t.end.y - 4.0 - top) / GameData.GRID_ROWS))
+	cs = (t.size.x - 8.0) / GameData.GRID_COLS
+	ch = (t.end.y - 4.0 - top) / GameData.GRID_ROWS
+	csv = Vector2(cs, ch)
 	var gw := cs * GameData.GRID_COLS
-	gorig = Vector2(t.position.x + (t.size.x - gw) * 0.5, t.end.y - 4.0 - cs * GameData.GRID_ROWS)
+	gorig = Vector2(t.position.x + 4.0, top)
 	var rows := GameData.GRID_ROWS
 	# Entrée (départs) et sortie (arrivées) : chacune sur 2 cases au bas du terminal.
 	var ex := GameData.GRID_COLS - 5 if mirror else 5
@@ -210,7 +214,7 @@ func _layout_interior() -> void:
 	entrance = Vector2(gorig.x + en * cs, t.end.y - 2)
 	exit_door = Vector2(gorig.x + ex * cs, t.end.y - 2)
 	aisle_x = exit_door.x
-	hall_rect = Rect2(gorig, Vector2(gw, cs * rows))
+	hall_rect = Rect2(gorig, Vector2(gw, ch * rows))
 	chain = ["checkin", "security"]
 	if Game.airport_def()["passport"]:
 		chain.append("passport")
@@ -276,11 +280,11 @@ func _geometry(o: Dictionary) -> void:
 	var sz := GameData.item_size(o["k"])
 	match o["type"]:
 		"desk":
-			var body := Rect2(gorig + Vector2(at.x, at.y + 1) * cs, Vector2(2, 1) * cs)
+			var body := Rect2(gorig + Vector2(at.x, at.y + 1) * csv, Vector2(2, 1) * csv)
 			o["rect"] = body
 			var cx := body.get_center().x
 			var bb := body.end.y
-			var ey := body.position.y - cs * 0.5
+			var ey := body.position.y - ch * 0.5
 			if o["k"] == "security":
 				o["front"] = Vector2(cx, bb + 12.0)
 				o["pass"] = [Vector2(cx, ey)]
@@ -289,7 +293,7 @@ func _geometry(o: Dictionary) -> void:
 				o["pass"] = [Vector2(cx + cs * 0.5, bb + 4.0), Vector2(cx + cs * 0.5, ey)]
 			o["tail"] = at + Vector2i(0, 4)
 		"room", "zone":
-			var r := Rect2(gorig + Vector2(at) * cs, Vector2(sz) * cs)
+			var r := Rect2(gorig + Vector2(at) * csv, Vector2(sz) * csv)
 			o["rect"] = r
 			o["door"] = Vector2(r.get_center().x, r.end.y)
 			o["front"] = at + Vector2i(int(sz.x / 2), sz.y)
@@ -303,7 +307,7 @@ func _geometry(o: Dictionary) -> void:
 							r.position.y + 30.0 + row * 24.0))
 				o["seats"] = seats
 		_:
-			o["rect"] = Rect2(gorig + Vector2(at) * cs, Vector2(sz) * cs)
+			o["rect"] = Rect2(gorig + Vector2(at) * csv, Vector2(sz) * csv)
 
 
 ## Applique le plan : grille, chemins, sièges, commerces, et replace les passagers concernés.
@@ -313,8 +317,8 @@ func _apply_layout() -> void:
 	var removed := _sync_objs()
 	cells = _cells_without(null)
 	astar.region = Rect2i(0, 0, GameData.GRID_COLS, GameData.GRID_ROWS)
-	astar.cell_size = Vector2(cs, cs)
-	astar.offset = gorig + Vector2(cs, cs) * 0.5
+	astar.cell_size = csv
+	astar.offset = gorig + csv * 0.5
 	astar.diagonal_mode = AStarGrid2D.DIAGONAL_MODE_ONLY_IF_NO_OBSTACLES
 	astar.update()
 	for y in GameData.GRID_ROWS:
@@ -416,7 +420,7 @@ func _reroute_all() -> void:
 					if p.pos.distance_to(spot) > 1.0:
 						p.path = _room_in(zo, p.pos) + [spot]
 			P.TO_EXIT:
-				if p.pos.y < gorig.y + cs * GameData.GRID_ROWS - 2.0:
+				if p.pos.y < gorig.y + ch * GameData.GRID_ROWS - 2.0:
 					_to_exit(p, [])
 			P.TO_PLANE:
 				if p.pos.y > gorig.y and p.plane < gate_x.size():
@@ -465,7 +469,7 @@ func _room_in(o: Dictionary, from: Vector2) -> Array:
 
 func _room_out(o: Dictionary) -> Array:
 	var door: Vector2 = o["door"]
-	return [door + Vector2(0, -12), door + Vector2(0, cs * 0.5)]
+	return [door + Vector2(0, -12), door + Vector2(0, ch * 0.5)]
 
 
 func _gate_col(i: int) -> int:
@@ -485,7 +489,7 @@ func _spot(o: Dictionary, i: int) -> Vector2:
 	var col := i % 3
 	if row % 2 == 1:
 		col = 2 - col
-	return Vector2(r.get_center().x + (col - 1) * 16.0, r.end.y + 30.0 + row * 15.0)
+	return Vector2(r.get_center().x + (col - 1) * 16.0, r.end.y + 24.0 + row * minf(15.0, (ch * 3.0 - 30.0) / 3.0))
 
 
 # --- Simulation ------------------------------------------------------------
@@ -696,7 +700,7 @@ func _to_exit(p: Pax, before: Array) -> void:
 func _event_pos(kind: String) -> Vector2:
 	if kind == "vip" and not hall_seats.is_empty():
 		return hall_seats[_rng.randi() % hall_seats.size()] + Vector2(0, -6)
-	return Vector2(entrance.x + (-60.0 if mirror else 60.0), entrance.y - cs * 1.5)
+	return Vector2(entrance.x + (-60.0 if mirror else 60.0), entrance.y - ch * 1.5)
 
 
 # --- Pose, déplacement et vente -------------------------------------------
@@ -802,7 +806,7 @@ func obj_at(pos: Vector2):
 	for o in objs:
 		var r: Rect2 = o["rect"]
 		if o["type"] == "desk":
-			r = r.grow_individual(0, cs, 0, cs * 3.0)
+			r = r.grow_individual(0, ch, 0, ch * 3.0)
 		if r.has_point(pos):
 			return o
 	return null
@@ -942,11 +946,11 @@ func _draw_interior() -> void:
 	if edit_mode:
 		var line := Color(0, 0, 0, 0.05)
 		for x in GameData.GRID_COLS + 1:
-			draw_line(gorig + Vector2(x * cs, 0), gorig + Vector2(x * cs, cs * GameData.GRID_ROWS), line, 1.0)
+			draw_line(gorig + Vector2(x * cs, 0), gorig + Vector2(x * cs, ch * GameData.GRID_ROWS), line, 1.0)
 		for y in GameData.GRID_ROWS + 1:
-			draw_line(gorig + Vector2(0, y * cs), gorig + Vector2(cs * GameData.GRID_COLS, y * cs), line, 1.0)
+			draw_line(gorig + Vector2(0, y * ch), gorig + Vector2(cs * GameData.GRID_COLS, y * ch), line, 1.0)
 		for c in [ent_cell, exit_cell]:
-			draw_rect(Rect2(gorig + Vector2(c.x - 1, c.y - 1) * cs, Vector2(2, 2) * cs), Color(accent, 0.12))
+			draw_rect(Rect2(gorig + Vector2(c.x - 1, c.y - 1) * csv, Vector2(2, 2) * csv), Color(accent, 0.12))
 	for o in objs:
 		if o == moving:
 			continue
@@ -954,7 +958,7 @@ func _draw_interior() -> void:
 	if selected != null:
 		var r: Rect2 = selected["rect"]
 		if selected["type"] == "desk":
-			r = r.grow_individual(0, cs, 0, cs * 3.0)
+			r = r.grow_individual(0, ch, 0, ch * 3.0)
 		draw_rect(r.grow(3), accent, false, 3.0)
 
 
@@ -965,7 +969,7 @@ func _draw_overlay() -> void:
 		for fc in footprint(k, ghost):
 			var c: Vector2i = fc[0]
 			if _in_grid(c):
-				draw_rect(Rect2(gorig + Vector2(c) * cs, Vector2(cs, cs)).grow(-1), col)
+				draw_rect(Rect2(gorig + Vector2(c) * csv, csv).grow(-1), col)
 		var tmp := {"k": k, "type": _type(k), "cell": ghost}
 		_geometry(tmp)
 		_draw_obj(tmp, 0.75)
@@ -1007,7 +1011,7 @@ func _door_gap(o: Dictionary) -> void:
 func _draw_desk(o: Dictionary, alpha: float) -> void:
 	var r: Rect2 = o["rect"]
 	var k: String = o["k"]
-	var lane := Rect2(r.position.x, r.end.y, r.size.x, cs * 3.0)
+	var lane := Rect2(r.position.x, r.end.y, r.size.x, ch * 3.0)
 	var post := Color(Color("9aa6b8"), alpha)
 	# Cordons de la file d'attente.
 	draw_line(lane.position + Vector2(4, 6), Vector2(lane.position.x + 4, lane.end.y - 4), Color(post, 0.5 * alpha), 2.0)
