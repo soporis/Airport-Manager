@@ -16,6 +16,8 @@ var income_label: Label
 var passive_label: Label
 var boost_button: Button
 var airport_view: AirportView
+var home_box: VBoxContainer
+var view_overlay: VBoxContainer
 var map_view: MapView
 var screens: Dictionary = {}
 var nav_buttons: Dictionary = {}
@@ -95,6 +97,15 @@ func _maybe_screenshot() -> void:
 	Game.changed.emit()
 	await get_tree().create_timer(float(args.get("wait", "6"))).timeout
 	_show(args.get("screen", "home"))
+	# --autobuild : plan libre, pose quelques éléments de plus.
+	if args.has("autobuild") and airport_view is BuildView:
+		for k in ["checkin", "security", "passport", "hall"] + Game.zone_ids() + ["plant", "plant"]:
+			(airport_view as BuildView).auto_place(k)
+		await get_tree().create_timer(float(args.get("wait", "6"))).timeout
+	# --place=id : plan libre, montre la pose d'un élément.
+	if args.has("place") and airport_view is BuildView:
+		_set_tab("plan")
+		(airport_view as BuildView).start_place(args["place"])
 	await get_tree().create_timer(0.5).timeout
 	await RenderingServer.frame_post_draw
 	get_viewport().get_texture().get_image().save_png(args["screenshot"])
@@ -209,18 +220,15 @@ func _with_icon(l: Label, c: Color) -> Control:
 func _build_home() -> Control:
 	var v := VBoxContainer.new()
 	v.add_theme_constant_override("separation", 8)
-	airport_view = AirportView.new()
-	airport_view.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	airport_view.clip_contents = true
-	v.add_child(airport_view)
+	home_box = v
 
 	# Revenus/min + boost, en surimpression en haut à droite
 	var overlay := VBoxContainer.new()
+	view_overlay = overlay
 	overlay.set_anchors_preset(Control.PRESET_TOP_RIGHT)
 	overlay.position = Vector2(-230, 10)
 	overlay.custom_minimum_size = Vector2(216, 0)
 	overlay.add_theme_constant_override("separation", 6)
-	airport_view.add_child(overlay)
 	var ip := _panel(Color(1, 1, 1, 0.92), 16)
 	var iv := VBoxContainer.new()
 	iv.add_theme_constant_override("separation", 0)
@@ -239,9 +247,8 @@ func _build_home() -> Control:
 	for i in GameData.ZONE_TIERS.size():
 		var b := _button("", SAND.darkened(0.25), 18)
 		b.pressed.connect(func(): Game.buy_zone(Game.zone_ids()[i]))
-		airport_view.add_child(b)
 		zone_buttons.append(b)
-	airport_view.resized.connect(_place_zone_buttons, CONNECT_DEFERRED)
+	_ensure_view()
 
 	# Panneau d'améliorations
 	var panel := _panel(Color.WHITE, 26)
@@ -256,8 +263,8 @@ func _build_home() -> Control:
 	var tabs := HBoxContainer.new()
 	tabs.add_theme_constant_override("separation", 8)
 	pv.add_child(tabs)
-	for t in [["terminal", "Terminal"], ["avion", "Avion"], ["bus", "Bus"], ["commerces", "Commerces"]]:
-		var b := _button(t[1], TEAL, 20)
+	for t in [["plan", "Plan"], ["terminal", "Terminal"], ["avion", "Avion"], ["bus", "Bus"], ["commerces", "Commerces"]]:
+		var b := _button(t[1], TEAL, 19)
 		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		b.toggle_mode = true
 		b.pressed.connect(func(): _set_tab(t[0]))
@@ -273,7 +280,42 @@ func _build_home() -> Control:
 	return v
 
 
+## Vue du terminal : plan fixe, ou plan libre à partir de la 3e ligne ouverte.
+func _ensure_view() -> void:
+	var want_free := Game.is_free_build()
+	if airport_view != null and (airport_view is BuildView) == want_free:
+		return
+	if airport_view != null:
+		view_overlay.reparent(home_box, false)
+		for b in zone_buttons:
+			b.reparent(home_box, false)
+		airport_view.queue_free()
+		home_box.remove_child(airport_view)
+	var old_size := airport_view.size if airport_view != null else Vector2.ZERO
+	airport_view = BuildView.new() if want_free else AirportView.new()
+	# Taille provisoire jusqu'au prochain placement du conteneur.
+	airport_view.size = old_size
+	airport_view.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	airport_view.clip_contents = true
+	home_box.add_child(airport_view)
+	home_box.move_child(airport_view, 0)
+	for c in [view_overlay] + zone_buttons:
+		if c.get_parent() != null:
+			c.reparent(airport_view, false)
+		else:
+			airport_view.add_child(c)
+	view_overlay.set_anchors_preset(Control.PRESET_TOP_RIGHT)
+	view_overlay.position = Vector2(-230, 10)
+	airport_view.resized.connect(_place_zone_buttons, CONNECT_DEFERRED)
+	if want_free:
+		upgrade_tab = "plan"
+	elif upgrade_tab == "plan":
+		upgrade_tab = "terminal"
+
+
 func _place_zone_buttons() -> void:
+	if airport_view is BuildView:
+		return
 	var ids := Game.zone_ids()
 	for i in zone_buttons.size():
 		var r: Rect2 = airport_view.zone_rects.get(ids[i], Rect2())
@@ -290,8 +332,13 @@ func _set_tab(t: String) -> void:
 func _rebuild_cards() -> void:
 	for c in cards_box.get_children():
 		c.queue_free()
+	var free := Game.is_free_build()
+	if airport_view is BuildView:
+		(airport_view as BuildView).set_edit_mode(upgrade_tab == "plan")
+	if upgrade_tab == "plan":
+		_build_plan_cards()
 	for k in GameData.UPGRADE_ORDER:
-		if GameData.UPGRADES[k]["tab"] != upgrade_tab:
+		if GameData.UPGRADES[k]["tab"] != upgrade_tab or Game.upgrade_hidden(k):
 			continue
 		var card := _panel(Color("f2f5f8"), 18)
 		card.custom_minimum_size = Vector2(212, 0)
@@ -314,7 +361,48 @@ func _rebuild_cards() -> void:
 		cards_box.add_child(card)
 	for t in tab_buttons:
 		tab_buttons[t].button_pressed = t == upgrade_tab
+		tab_buttons[t].visible = t != "plan" or free
 	_refresh()
+
+
+## Onglet Plan : éléments à poser (postes, salles, commerces, décor).
+func _plan_items() -> Array:
+	var out := []
+	for k in GameData.BUILD_ORDER:
+		if k == "passport" and not Game.airport_def()["passport"]:
+			continue
+		out.append(k)
+		if k == "hall":
+			out += Game.zone_ids()
+	return out
+
+
+func _build_plan_cards() -> void:
+	for k in _plan_items():
+		var card := _panel(Color("f2f5f8"), 18)
+		card.custom_minimum_size = Vector2(212, 0)
+		card.set_meta("build", k)
+		var v := VBoxContainer.new()
+		v.add_theme_constant_override("separation", 4)
+		card.add_child(v)
+		var title := _label(GameData.item_name(k), 19)
+		title.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		title.custom_minimum_size = Vector2(184, 0)
+		v.add_child(title)
+		var lvl := _label("", 17, MUTED)
+		lvl.name = "Lv"
+		v.add_child(lvl)
+		var desc: String = "Commerce" if GameData.ZONES.has(k) else GameData.BUILD_ITEMS[k]["desc"]
+		v.add_child(_label(desc, 17, TEAL.darkened(0.2)))
+		var spacer := Control.new()
+		spacer.size_flags_vertical = Control.SIZE_EXPAND_FILL
+		v.add_child(spacer)
+		var b := _button("", CORAL, 21)
+		b.name = "Buy"
+		b.custom_minimum_size = Vector2(0, 52)
+		b.pressed.connect(func(): (airport_view as BuildView).start_place(k))
+		v.add_child(b)
+		cards_box.add_child(card)
 
 
 # --- Écran Lignes ------------------------------------------------------------
@@ -363,6 +451,8 @@ func _refresh_routes() -> void:
 	var extras := "%d portes" % int(d["gates"])
 	if d["passport"]:
 		extras += "   •   vols internationaux"
+	if GameData.is_free_build(id):
+		extras += "\nPlan libre : placez vous-même guichets, salles et commerces"
 	route_info.text = "Revenus ×%s   •   +%d gemmes à l'ouverture\n%s" % [GameData.fmt(d["mult"]), d["gems"], extras]
 	if id == Game.current_airport:
 		route_button.text = "Vous êtes ici"
@@ -505,6 +595,7 @@ func _show(name_: String) -> void:
 # --- Rafraîchissement ------------------------------------------------------
 
 func _refresh_all() -> void:
+	_ensure_view()
 	_rebuild_cards()
 	_place_zone_buttons()
 	_refresh()
@@ -534,10 +625,22 @@ func _refresh() -> void:
 	for i in zone_buttons.size():
 		var z: String = ids[i]
 		var b: Button = zone_buttons[i]
-		b.visible = not Game.zone_open(z)
+		b.visible = not Game.zone_open(z) and not (airport_view is BuildView)
 		b.text = "Ouvrir  " + GameData.fmt(Game.zone_cost(z))
 		b.disabled = Game.coins < Game.zone_cost(z)
 	for card in cards_box.get_children():
+		if card.has_meta("build"):
+			var bk: String = card.get_meta("build")
+			var blv: Label = card.find_child("Lv", true, false)
+			var bb: Button = card.find_child("Buy", true, false)
+			blv.text = "Posés : %d / %d" % [Game.build_count(bk), Game.build_max(bk)]
+			if Game.build_maxed(bk):
+				bb.text = "Posé" if GameData.ZONES.has(bk) else "MAX"
+				bb.disabled = true
+			else:
+				bb.text = "Placer  " + GameData.fmt(Game.build_cost(bk))
+				bb.disabled = Game.coins < Game.build_cost(bk)
+			continue
 		if not card.has_meta("key"):
 			continue
 		var k: String = card.get_meta("key")

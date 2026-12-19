@@ -119,6 +119,41 @@ const CHECKIN_QUEUE_MAX := 18
 const HALL_SEATS := 24
 const MAX_PAX := 60
 
+## Plan libre : à partir de cet aéroport (index dans AIRPORTS, donc la 3e ligne ouverte
+## après Lyon), le joueur place lui-même guichets, salles et commerces sur une grille.
+const FREE_BUILD_FROM := 3
+const GRID_COLS := 25
+const GRID_ROWS := 15
+## kind: desk (poste 2 cases + sortie au-dessus + file de 3 cases en dessous),
+## room (salle avec une porte en bas), deco (décor).
+## base_cost est multiplié par le cost_mult de l'aéroport ; growth s'applique à chaque
+## exemplaire en plus de ceux du plan de départ.
+const BUILD_ITEMS := {
+	"checkin": {"name": "Guichet d'enregistrement", "short": "Enregistrement", "kind": "desk", "base_cost": 150.0, "growth": 2.2, "max": 6,
+		"desc": "+1 guichet"},
+	"security": {"name": "Portique de sûreté", "short": "Sûreté", "kind": "desk", "base_cost": 180.0, "growth": 2.2, "max": 6,
+		"desc": "+1 portique"},
+	"passport": {"name": "Contrôle des passeports", "short": "Passeports", "kind": "desk", "base_cost": 180.0, "growth": 2.2, "max": 6,
+		"desc": "+1 aubette"},
+	"hall": {"name": "Salle d'embarquement", "short": "Salle", "kind": "room", "w": 6, "h": 3, "seats": 12,
+		"base_cost": 300.0, "growth": 2.6, "max": 4, "desc": "+12 sièges"},
+	"plant": {"name": "Plante verte", "short": "Plante", "kind": "deco", "w": 1, "h": 1, "base_cost": 4.0, "growth": 1.25, "max": 20,
+		"desc": "Pour le décor"},
+}
+const BUILD_ORDER := ["checkin", "security", "passport", "hall", "plant"]
+## Les zones commerciales se placent aussi : salles de 5 × 3 cases.
+const ZONE_W := 5
+const ZONE_H := 3
+## Postes et salle déjà posés à l'ouverture (plan non inversé ; x, y en cases).
+const STARTER_LAYOUT := [
+	{"k": "hall", "x": 10, "y": 1},
+	{"k": "passport", "x": 12, "y": 9},
+	{"k": "security", "x": 16, "y": 9},
+	{"k": "checkin", "x": 20, "y": 9},
+]
+## Remboursement à la revente d'un élément.
+const SELL_REFUND := 0.5
+
 
 static func airport_index(id: String) -> int:
 	for i in AIRPORTS.size():
@@ -130,6 +165,54 @@ static func airport_index(id: String) -> int:
 static func airport_def(id: String) -> Dictionary:
 	var i := airport_index(id)
 	return AIRPORTS[i] if i >= 0 else AIRPORTS[0]
+
+
+static func is_free_build(id: String) -> bool:
+	return airport_index(id) >= FREE_BUILD_FROM
+
+
+## Taille en cases d'un élément de plan (zones commerciales comprises), sans les
+## cases de passage réservées autour.
+static func item_size(k: String) -> Vector2i:
+	if ZONES.has(k):
+		return Vector2i(ZONE_W, ZONE_H)
+	var d: Dictionary = BUILD_ITEMS[k]
+	if d["kind"] == "desk":
+		return Vector2i(2, 1)
+	return Vector2i(int(d["w"]), int(d["h"]))
+
+
+## Emprise totale (cases réservées comprises) : x, y = coin haut-gauche de l'élément posé.
+static func item_footprint(k: String) -> Vector2i:
+	var sz := item_size(k)
+	if not ZONES.has(k) and BUILD_ITEMS[k]["kind"] == "desk":
+		return Vector2i(2, 5)
+	if not ZONES.has(k) and BUILD_ITEMS[k]["kind"] == "deco":
+		return sz
+	return Vector2i(sz.x, sz.y + 1)
+
+
+static func item_name(k: String) -> String:
+	return ZONES[k]["name"] if ZONES.has(k) else BUILD_ITEMS[k]["name"]
+
+
+## Plan de départ d'un aéroport en plan libre (inversé si l'aéroport l'est).
+static func starter_layout(id: String) -> Array:
+	var out := []
+	var mirror: bool = airport_def(id)["mirror"]
+	for e in STARTER_LAYOUT:
+		var fp := item_footprint(e["k"])
+		var x: int = GRID_COLS - int(e["x"]) - fp.x if mirror else int(e["x"])
+		out.append({"k": e["k"], "x": x, "y": int(e["y"]), "paid": 0.0})
+	return out
+
+
+static func starter_count(k: String) -> int:
+	var n := 0
+	for e in STARTER_LAYOUT:
+		if e["k"] == k:
+			n += 1
+	return n
 
 
 static func airport_zones(id: String) -> Array:

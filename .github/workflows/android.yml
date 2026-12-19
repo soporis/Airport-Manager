@@ -23,6 +23,8 @@ jobs:
         run: godot --headless --editor --quit || true
       - name: Test de simulation (30 min de jeu)
         run: SIM_MINUTES=30 godot --headless -s tests/sim_test.gd
+      - name: Test du plan libre
+        run: godot --headless -s tests/build_test.gd
 
   apk:
     runs-on: ubuntu-latest

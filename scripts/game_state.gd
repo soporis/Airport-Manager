@@ -12,7 +12,7 @@ const SAVE_VERSION := 1
 var coins: float = GameData.START_COINS
 var gems: int = GameData.START_GEMS
 var current_airport: String = "lyon"
-## id -> {"upgrades": {key: lv}, "zones": {key: bool}}
+## id -> {"upgrades": {key: lv}, "zones": {key: bool}, "layout": [{k, x, y, paid}] (plan libre)}
 var airports: Dictionary = {}
 var crew: Dictionary = {}
 var boost_until: float = 0.0
@@ -72,6 +72,8 @@ func _ensure_airport(id: String) -> void:
 		for z in GameData.airport_zones(id):
 			zones[z] = false
 		airports[id] = {"upgrades": ups, "zones": zones}
+		if GameData.is_free_build(id):
+			airports[id]["layout"] = GameData.starter_layout(id)
 
 
 func is_open(id: String) -> bool:
@@ -130,8 +132,15 @@ func upgrade_cost(key: String) -> float:
 	return u["base_cost"] * pow(u["growth"], lv(key)) * airport_def()["cost_mult"]
 
 
+## Améliorations sans objet dans l'aéroport actuel (en plan libre, on pose les postes soi-même).
+func upgrade_hidden(key: String) -> bool:
+	return key == "desks" and is_free_build()
+
+
 ## Niveau maximal d'une amélioration dans l'aéroport actuel.
 func upgrade_max(key: String) -> int:
+	if upgrade_hidden(key):
+		return 0
 	if key == "gates":
 		return int(airport_def()["gates"]) - 1
 	return int(GameData.UPGRADES[key]["max"])
@@ -180,6 +189,89 @@ func open_zones() -> Array:
 		if zone_open(z):
 			out.append(z)
 	return out
+
+
+# --- Plan libre -------------------------------------------------------------
+
+func is_free_build(id := "") -> bool:
+	return GameData.is_free_build(current_airport if id == "" else id)
+
+
+## Éléments posés dans l'aéroport actuel : [{k, x, y, paid}].
+func layout() -> Array:
+	return airports[current_airport].get("layout", [])
+
+
+func build_count(k: String) -> int:
+	var n := 0
+	for e in layout():
+		if e["k"] == k:
+			n += 1
+	return n
+
+
+func build_max(k: String) -> int:
+	return 1 if GameData.ZONES.has(k) else int(GameData.BUILD_ITEMS[k]["max"])
+
+
+func build_maxed(k: String) -> bool:
+	return build_count(k) >= build_max(k)
+
+
+func build_cost(k: String) -> float:
+	if GameData.ZONES.has(k):
+		return zone_cost(k)
+	var d: Dictionary = GameData.BUILD_ITEMS[k]
+	var extra := maxi(0, build_count(k) - GameData.starter_count(k))
+	return float(d["base_cost"]) * pow(float(d["growth"]), extra) * airport_def()["cost_mult"]
+
+
+## Achète et pose un élément en (x, y). La validité de l'emplacement est vérifiée par la vue.
+func place_item(k: String, x: int, y: int, free := false) -> Dictionary:
+	if build_maxed(k):
+		return {}
+	var cost := 0.0 if free else build_cost(k)
+	if not spend(cost):
+		return {}
+	var e := {"k": k, "x": x, "y": y, "paid": cost}
+	layout().append(e)
+	if GameData.ZONES.has(k):
+		airports[current_airport]["zones"][k] = true
+	changed.emit()
+	return e
+
+
+func move_item(e: Dictionary, x: int, y: int) -> void:
+	e["x"] = x
+	e["y"] = y
+	changed.emit()
+
+
+## Raison pour laquelle un élément ne peut pas être vendu, ou "" s'il le peut.
+func sell_block_reason(e: Dictionary) -> String:
+	var k: String = e["k"]
+	if GameData.ZONES.has(k):
+		return "Les commerces se déplacent mais ne se vendent pas"
+	if k != "plant" and (k != "passport" or airport_def()["passport"]) and build_count(k) <= 1:
+		return "Il faut garder au moins un élément de ce type"
+	return ""
+
+
+func sell_refund(e: Dictionary) -> float:
+	return float(e.get("paid", 0.0)) * GameData.SELL_REFUND
+
+
+func sell_item(e: Dictionary) -> bool:
+	if sell_block_reason(e) != "":
+		return false
+	var lay := layout()
+	var i := lay.find(e)
+	if i < 0:
+		return false
+	lay.remove_at(i)
+	coins += sell_refund(e)
+	changed.emit()
+	return true
 
 
 # --- Équipage --------------------------------------------------------------
@@ -362,6 +454,12 @@ func from_dict(d: Dictionary) -> void:
 		for z in zones:
 			if airports[id]["zones"].has(z):
 				airports[id]["zones"][z] = bool(zones[z])
+		if GameData.is_free_build(id) and a[id].get("layout") is Array:
+			var lay := []
+			for e in a[id]["layout"]:
+				if e is Dictionary and (GameData.BUILD_ITEMS.has(str(e.get("k", ""))) or airports[id]["zones"].has(str(e.get("k", "")))):
+					lay.append({"k": str(e["k"]), "x": int(e.get("x", 0)), "y": int(e.get("y", 0)), "paid": float(e.get("paid", 0.0))})
+			airports[id]["layout"] = lay
 	_ensure_airport("lyon")
 	current_airport = str(d.get("current", "lyon"))
 	if not airports.has(current_airport):

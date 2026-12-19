@@ -52,6 +52,7 @@ class Pax:
 	var desk_x := 0.0          # poste où le passager est servi
 	var arriving := false      # descend d'un avion et quitte l'aéroport
 	var bus: Bus = null        # bus de départ vers lequel il marche
+	var obj = null             # plan libre : guichet ou salle visé
 
 
 class Bus:
@@ -170,8 +171,15 @@ func _layout() -> void:
 	lane_y = road_y + 114.0
 	plane_dock_y = apron_h - 4.0 - 120.0 * plane_scale
 	terminal_rect = Rect2(16, apron_h + 14, w - 32, road_y - apron_h - 26)
+	corridor_y = terminal_rect.position.y + CORRIDOR_H * 0.5
+	_layout_interior()
+	queue_redraw()
+
+
+## Intérieur du terminal : plan fixe (salle, postes, commerces).
+func _layout_interior() -> void:
+	var d := Game.airport_def()
 	var t := terminal_rect
-	corridor_y = t.position.y + CORRIDOR_H * 0.5
 	var top := t.position.y + CORRIDOR_H + 6
 	var left_w := t.size.x * 0.32
 	var rw := t.size.x - left_w - 24
@@ -216,7 +224,11 @@ func _layout() -> void:
 		stations.erase("passport")
 		_make_station("security", Vector2(rx, sec_y), rw, Vector2(rx + rw * (0.6 if mirror else 0.4), sec_y + 46), 3)
 	_rebuild_desks()
-	queue_redraw()
+
+
+## La vue est-elle prête à simuler et dessiner ?
+func _laid_out() -> bool:
+	return not stations.is_empty()
 
 
 func _make_station(key: String, origin: Vector2, width: float, queue_origin: Vector2, max_desks: int) -> void:
@@ -400,7 +412,7 @@ func _process(delta: float) -> void:
 
 
 func step(delta: float) -> void:
-	if size.x < 10.0 or stations.is_empty():
+	if size.x < 10.0 or not _laid_out():
 		return
 	play_time += delta
 	var speed := Game.val("walk")
@@ -408,12 +420,7 @@ func step(delta: float) -> void:
 		_move(p, speed * p.speed * delta)
 	pax = pax.filter(func(p): return p.state != P.BOARDED)
 	_update_buses(delta)
-	var svc := Game.val("desk_speed")
-	_update_station("checkin", svc, delta)
-	_update_station("security", svc * 0.9, delta)
-	if stations.has("passport"):
-		_update_station("passport", svc * 0.9, delta)
-	_update_shops(delta)
+	_update_terminal(delta)
 	for i in planes.size():
 		_update_plane(i, delta)
 	_update_events(delta)
@@ -422,6 +429,16 @@ func step(delta: float) -> void:
 		t["pos"] = t["pos"] + Vector2(0, -30.0 * delta)
 	texts = texts.filter(func(t): return t["t"] < 1.4)
 	Game.update_income_rate(play_time)
+
+
+## Postes de contrôle et commerces.
+func _update_terminal(delta: float) -> void:
+	var svc := Game.val("desk_speed")
+	_update_station("checkin", svc, delta)
+	_update_station("security", svc * 0.9, delta)
+	if stations.has("passport"):
+		_update_station("passport", svc * 0.9, delta)
+	_update_shops(delta)
 
 
 func _move(p: Pax, dist: float) -> void:
@@ -583,7 +600,7 @@ func _update_bus(b: Bus, delta: float) -> void:
 						b.state = BusState.PARK_OUT
 				elif b.timer <= 0.0 and _can_take_departing():
 					var p := _new_pax(Vector2(bx + _rng.randf_range(-6, 6), park_y - BUS_LEN * 0.5 + 4))
-					_enqueue(p, "checkin")
+					_enter_departing(p)
 					b.load -= 1
 					b.timer = 60.0 / Game.val("shuttle") * _rng.randf_range(0.7, 1.3)
 					if b.load <= 0:
@@ -660,6 +677,11 @@ func _deplane(i: int) -> void:
 			_walk(p, pts + [Vector2(aisle_x, zd.y), zd, _shop_spot(z, free)])
 			return
 	_to_exit(p, pts)
+
+
+## Un voyageur qui descend du bus rejoint la file de l'enregistrement.
+func _enter_departing(p: Pax) -> void:
+	_enqueue(p, "checkin")
 
 
 func _enqueue(p: Pax, key: String) -> void:
@@ -823,10 +845,7 @@ func _update_plane(i: int, delta: float) -> void:
 					hall_occupant[best] = null
 					p.state = P.TO_PLANE
 					p.plane = i
-					var door := _door(i)
-					var gx := _seat_gap_x(p.pos)
-					_walk(p, [Vector2(p.pos.x, p.pos.y - 14.0), Vector2(gx, p.pos.y - 14.0), Vector2(gx, corridor_y),
-						Vector2(gate_x[i], corridor_y), door, Vector2(plane_x[i] + 8.0 * plane_scale, door.y)])
+					_walk(p, _boarding_path(p, i))
 					pl.boarding += 1
 					pl.board_timer = 0.18
 			var full := pl.onboard >= pl.seats
@@ -843,6 +862,14 @@ func _update_plane(i: int, delta: float) -> void:
 			if pl.timer <= 0.0:
 				pl.state = JetState.ARRIVING
 				pl.y = -320.0
+
+
+## Chemin d'un passager assis vers l'avion i.
+func _boarding_path(p: Pax, i: int) -> Array:
+	var door := _door(i)
+	var gx := _seat_gap_x(p.pos)
+	return [Vector2(p.pos.x, p.pos.y - 14.0), Vector2(gx, p.pos.y - 14.0), Vector2(gx, corridor_y),
+		Vector2(gate_x[i], corridor_y), door, Vector2(plane_x[i] + 8.0 * plane_scale, door.y)]
 
 
 func _board(p: Pax) -> void:
@@ -902,20 +929,24 @@ func _spawn_event() -> void:
 	var kind: String = kinds[_rng.randi() % kinds.size()]
 	var e := {"kind": kind, "t": 0.0, "plane": -1}
 	match kind:
-		"vip":
-			e["pos"] = hall_rect.get_center() + Vector2(_rng.randf_range(-0.3, 0.3) * hall_rect.size.x, 10)
-		"bagage":
-			var st: Dictionary = stations["checkin"]
-			var o: Vector2 = st["origin"]
-			# Sur le sol libre à côté de la file d'enregistrement.
-			var side := 0.88 if Game.airport_def()["mirror"] else 0.12
-			e["pos"] = Vector2(o.x + float(st["width"]) * side, o.y + 40)
+		"vip", "bagage":
+			e["pos"] = _event_pos(kind)
 		"retard":
 			var i: int = docked[_rng.randi() % docked.size()]
 			(planes[i] as Jet).delayed = true
 			e["plane"] = i
 			e["pos"] = Vector2(plane_x[i], plane_dock_y + 10)
 	events.append(e)
+
+
+func _event_pos(kind: String) -> Vector2:
+	if kind == "vip":
+		return hall_rect.get_center() + Vector2(_rng.randf_range(-0.3, 0.3) * hall_rect.size.x, 10)
+	var st: Dictionary = stations["checkin"]
+	var o: Vector2 = st["origin"]
+	# Sur le sol libre à côté de la file d'enregistrement.
+	var side := 0.88 if Game.airport_def()["mirror"] else 0.12
+	return Vector2(o.x + float(st["width"]) * side, o.y + 40)
 
 
 func _end_event(e: Dictionary) -> void:
@@ -946,17 +977,22 @@ func claim_event(idx: int) -> bool:
 
 func _gui_input(event: InputEvent) -> void:
 	if event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
-		for i in events.size():
-			if (events[i]["pos"] as Vector2).distance_to(event.position) <= GameData.EVENT_RADIUS + 14.0:
-				claim_event(i)
-				accept_event()
-				return
+		_try_claim_at(event.position)
+
+
+func _try_claim_at(pos: Vector2) -> bool:
+	for i in events.size():
+		if (events[i]["pos"] as Vector2).distance_to(pos) <= GameData.EVENT_RADIUS + 14.0:
+			claim_event(i)
+			accept_event()
+			return true
+	return false
 
 
 # --- Dessin ----------------------------------------------------------------
 
 func _draw() -> void:
-	if size.x < 10.0 or stations.is_empty():
+	if size.x < 10.0 or not _laid_out():
 		return
 	var w := size.x
 	var h := size.y
@@ -972,12 +1008,7 @@ func _draw() -> void:
 	draw_rect(Rect2(entrance.x - 26, terminal_rect.end.y - 4, 52, 12), floor_color)
 	draw_rect(Rect2(exit_door.x - 20, terminal_rect.end.y - 4, 40, 12), floor_color)
 	_draw_corridor()
-	_draw_hall()
-	_draw_station("checkin", "Enregistrement", C_TEAL)
-	_draw_station("security", "Sûreté", Color("6c7ce0"))
-	if stations.has("passport"):
-		_draw_station("passport", "Passeports", accent)
-	_draw_zones()
+	_draw_interior()
 	# Avions + passerelles
 	for i in mini(planes.size(), plane_x.size()):
 		_draw_plane(i)
@@ -986,6 +1017,7 @@ func _draw() -> void:
 	for p in pax:
 		_draw_pax(p)
 	_draw_bus_labels()
+	_draw_overlay()
 	for e in events:
 		_draw_event(e)
 	for t in texts:
@@ -993,6 +1025,20 @@ func _draw() -> void:
 		var c: Color = t["color"]
 		_label(t["pos"] + Vector2(1, 1), t["text"], 26, Color(0, 0, 0, 0.35 * a), true)
 		_label(t["pos"], t["text"], 26, Color(c, a), true)
+
+
+func _draw_interior() -> void:
+	_draw_hall()
+	_draw_station("checkin", "Enregistrement", C_TEAL)
+	_draw_station("security", "Sûreté", Color("6c7ce0"))
+	if stations.has("passport"):
+		_draw_station("passport", "Passeports", accent)
+	_draw_zones()
+
+
+## Appelé après le dessin des passagers (surimpressions du mode plan).
+func _draw_overlay() -> void:
+	pass
 
 
 func _rounded(r: Rect2, c: Color, radius: float) -> void:
