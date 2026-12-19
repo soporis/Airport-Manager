@@ -23,7 +23,7 @@ const C_ROAD := Color("36404d")
 const C_GRASS := Color("8fcf9a")
 const C_GEM := Color("b58cff")
 const PAX_COLORS := [Color("ff7a59"), Color("1fb5a8"), Color("6c7ce0"), Color("f2b632"), Color("e05f9a"), Color("4caf6e")]
-const GATE_NAMES := ["A", "B", "C"]
+const GATE_NAMES := ["A", "B", "C", "D"]
 const CORRIDOR_H := 30.0
 const C_BUS_ARR := Color("ffd27d")
 const C_BUS_DEP := Color("4f8fe0")
@@ -265,12 +265,18 @@ func _layout_bays() -> void:
 			list[i]["x"] = clampf(cx + BAY_OFFSETS[i], BUS_TURN_R + 20.0, size.x - 24.0)
 
 
-## Portes et avions : de 1 à 3, répartis sur le tarmac à gauche du panneau des revenus.
+## Portes et avions : de 1 à 4, répartis sur le tarmac à gauche du panneau des revenus.
 func _layout_gates() -> void:
 	var n := Game.gate_count()
 	var w := size.x
 	var cx := w * 0.36
 	var spacing := w * 0.21
+	# Avec 4 portes, avions un peu plus petits et plus serrés pour tenir à gauche du panneau.
+	plane_scale = float(Game.airport_def()["plane_scale"]) * (0.84 if n >= 4 else 1.0)
+	plane_dock_y = apron_h - 4.0 - 120.0 * plane_scale
+	if n >= 4:
+		cx = w * 0.335
+		spacing = w * 0.165
 	gate_x.clear()
 	plane_x.clear()
 	for i in n:
