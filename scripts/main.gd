@@ -24,6 +24,14 @@ var nav_buttons: Dictionary = {}
 var upgrade_tab := "terminal"
 var tab_buttons: Dictionary = {}
 var cards_box: HBoxContainer
+## Cartes d'amélioration par pages de 3 (flèches ou glisser du doigt), sans barre de défilement.
+const CARDS_PER_PAGE := 3
+var card_page := 0
+var page_row: HBoxContainer
+var page_label: Label
+var page_prev: Button
+var page_next: Button
+var _swipe_from := Vector2(-1, -1)
 var zone_buttons: Array = []  # un bouton par emplacement de zone (0..2)
 var route_title: Label
 var route_info: Label
@@ -270,14 +278,62 @@ func _build_home() -> Control:
 		b.pressed.connect(func(): _set_tab(t[0]))
 		tabs.add_child(b)
 		tab_buttons[t[0]] = b
-	var scroll := ScrollContainer.new()
-	scroll.custom_minimum_size = Vector2(0, 190)
-	scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-	pv.add_child(scroll)
 	cards_box = HBoxContainer.new()
+	cards_box.custom_minimum_size = Vector2(0, 190)
 	cards_box.add_theme_constant_override("separation", 10)
-	scroll.add_child(cards_box)
+	pv.add_child(cards_box)
+	page_row = HBoxContainer.new()
+	page_row.add_theme_constant_override("separation", 10)
+	pv.add_child(page_row)
+	page_prev = _button("‹  Précédent", Color("8a96a6"), 19)
+	page_prev.custom_minimum_size = Vector2(190, 46)
+	page_prev.pressed.connect(func(): _turn_page(-1))
+	page_row.add_child(page_prev)
+	page_label = _label("", 19, MUTED, HORIZONTAL_ALIGNMENT_CENTER)
+	page_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	page_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	page_row.add_child(page_label)
+	page_next = _button("Suivant  ›", Color("8a96a6"), 19)
+	page_next.custom_minimum_size = Vector2(190, 46)
+	page_next.pressed.connect(func(): _turn_page(1))
+	page_row.add_child(page_next)
 	return v
+
+
+func _page_count() -> int:
+	return maxi(1, ceili(cards_box.get_child_count() / float(CARDS_PER_PAGE)))
+
+
+func _turn_page(d: int) -> void:
+	card_page = clampi(card_page + d, 0, _page_count() - 1)
+	_show_page()
+
+
+func _show_page() -> void:
+	var n := _page_count()
+	card_page = clampi(card_page, 0, n - 1)
+	var cards := cards_box.get_children()
+	for i in cards.size():
+		cards[i].visible = int(i / CARDS_PER_PAGE) == card_page
+	page_row.visible = n > 1
+	page_label.text = "%d / %d" % [card_page + 1, n]
+	page_prev.disabled = card_page == 0
+	page_next.disabled = card_page >= n - 1
+
+
+## Glisser le doigt à gauche ou à droite sur les cartes change de page.
+func _input(event: InputEvent) -> void:
+	if cards_box == null or not cards_box.is_visible_in_tree() or page_row == null or not page_row.visible:
+		return
+	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT:
+		var area := cards_box.get_global_rect()
+		if event.pressed:
+			_swipe_from = event.position if area.has_point(event.position) else Vector2(-1, -1)
+		elif _swipe_from.x >= 0.0:
+			var d: Vector2 = event.position - _swipe_from
+			_swipe_from = Vector2(-1, -1)
+			if absf(d.x) > 70.0 and absf(d.x) > absf(d.y) * 1.5:
+				_turn_page(-1 if d.x > 0.0 else 1)
 
 
 ## Vue du terminal : plan fixe, ou plan libre à partir de la 3e ligne ouverte.
@@ -326,11 +382,13 @@ func _place_zone_buttons() -> void:
 
 func _set_tab(t: String) -> void:
 	upgrade_tab = t
+	card_page = 0
 	_rebuild_cards()
 
 
 func _rebuild_cards() -> void:
 	for c in cards_box.get_children():
+		cards_box.remove_child(c)
 		c.queue_free()
 	var free := Game.is_free_build()
 	if airport_view is BuildView:
@@ -362,6 +420,7 @@ func _rebuild_cards() -> void:
 	for t in tab_buttons:
 		tab_buttons[t].button_pressed = t == upgrade_tab
 		tab_buttons[t].visible = t != "plan" or free
+	_show_page()
 	_refresh()
 
 
