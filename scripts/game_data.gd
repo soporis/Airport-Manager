@@ -36,7 +36,6 @@ const AIRPORTS := [
 
 ## Améliorations par aéroport. tab: onglet du panneau d'améliorations.
 const UPGRADES := {
-	"shuttle": {"tab": "terminal", "name": "Navettes en plus", "base_cost": 30.0, "growth": 1.3, "max": 25},
 	"walk": {"tab": "terminal", "name": "Tapis roulants", "base_cost": 12.0, "growth": 1.17, "max": 40},
 	"desk_speed": {"tab": "terminal", "name": "Agents formés", "base_cost": 18.0, "growth": 1.19, "max": 40},
 	"desks": {"tab": "terminal", "name": "Postes en plus", "base_cost": 150.0, "growth": 3.4, "max": 5},
@@ -45,11 +44,14 @@ const UPGRADES := {
 	"turnaround": {"tab": "avion", "name": "Rotation éclair", "base_cost": 35.0, "growth": 1.22, "max": 30},
 	## Le maximum réel dépend de l'aéroport (voir AIRPORTS.gates).
 	"gates": {"tab": "avion", "name": "Nouvelle porte", "base_cost": 5000.0, "growth": 15.0, "max": 2},
+	"shuttle": {"tab": "bus", "name": "Descente rapide", "base_cost": 30.0, "growth": 1.3, "max": 25},
+	"arr_bays": {"tab": "bus", "name": "Quai d'arrivée", "base_cost": 400.0, "growth": 9.0, "max": 3},
+	"dep_bays": {"tab": "bus", "name": "Quai de départ", "base_cost": 600.0, "growth": 9.0, "max": 3},
 	"shop_chance": {"tab": "commerces", "name": "Vitrines attractives", "base_cost": 90.0, "growth": 1.25, "max": 15},
 	"shop_spend": {"tab": "commerces", "name": "Panier moyen", "base_cost": 110.0, "growth": 1.2, "max": 50},
 }
 
-const UPGRADE_ORDER := ["shuttle", "walk", "desk_speed", "desks", "ticket", "seats", "turnaround", "gates", "shop_chance", "shop_spend"]
+const UPGRADE_ORDER := ["walk", "desk_speed", "desks", "ticket", "seats", "turnaround", "gates", "shuttle", "arr_bays", "dep_bays", "shop_chance", "shop_spend"]
 
 ## Zones commerciales. Chaque aéroport en choisit 3 (AIRPORTS.zones) ; la place de la
 ## zone dans cette liste fixe son prix, ses dépenses et sa durée (ZONE_TIERS).
@@ -104,8 +106,14 @@ const EVENTS := {
 	"bagage": {"name": "Bagage oublié", "reward": 0.2, "gem_chance": 0.3, "gems": 2},
 }
 
-## Voyageurs amenés par minute et par porte au niveau 0 des navettes.
+## Voyageurs qui descendent d'un bus garé, par minute, au niveau 0.
 const BASE_ARRIVALS := 75.0
+## Bus : 100 voyageurs ; délai avant qu'une place libérée appelle un nouveau bus ;
+## voyageurs à l'arrivée qui peuvent attendre sur le trottoir avant que les avions
+## arrêtent de débarquer.
+const BUS_CAPACITY := 100
+const BUS_DELAY := 2.0
+const CURB_MAX := 30
 const CHECKIN_QUEUE_MAX := 18
 
 const HALL_SEATS := 24
@@ -157,6 +165,8 @@ static func upgrade_value(key: String, lv: int) -> float:
 			return 1.0 + lv
 		"shuttle":
 			return BASE_ARRIVALS * (1.0 + 0.1 * lv)
+		"arr_bays", "dep_bays":
+			return 1.0 + lv
 	return 0.0
 
 
@@ -197,6 +207,8 @@ static func upgrade_label(key: String, lv: int) -> String:
 			return "%d → %d portes" % [roundi(now), roundi(nxt)]
 		"shuttle":
 			return "%d → %d voyageurs/min" % [roundi(now), roundi(nxt)]
+		"arr_bays", "dep_bays":
+			return "%d → %d places" % [roundi(now), roundi(nxt)]
 	return ""
 
 

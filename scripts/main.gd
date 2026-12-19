@@ -256,7 +256,7 @@ func _build_home() -> Control:
 	var tabs := HBoxContainer.new()
 	tabs.add_theme_constant_override("separation", 8)
 	pv.add_child(tabs)
-	for t in [["terminal", "Terminal"], ["avion", "Avion"], ["commerces", "Commerces"]]:
+	for t in [["terminal", "Terminal"], ["avion", "Avion"], ["bus", "Bus"], ["commerces", "Commerces"]]:
 		var b := _button(t[1], TEAL, 20)
 		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		b.toggle_mode = true

@@ -6,7 +6,9 @@ extends Control
 ## Chaque aéroport a son plan (miroir ou non), ses zones et ses couleurs, de 1 à 3 portes,
 ## et des événements à toucher apparaissent de temps en temps.
 
-enum P { WALK_QUEUE, QUEUED, TO_DESK, SERVED, TO_SHOP, SHOPPING, TO_SEAT, SEATED, TO_PLANE, BOARDED }
+enum P { WALK_QUEUE, QUEUED, TO_DESK, SERVED, TO_SHOP, SHOPPING, TO_SEAT, SEATED, TO_PLANE, BOARDED,
+	TO_EXIT, AT_CURB, TO_BUS }
+enum BusState { LANE_IN, ARC_IN, PARK_IN, PARKED, PARK_OUT, ARC_OUT, LANE_OUT, GONE }
 enum JetState { ARRIVING, DOCKED, DEPARTING, AWAY }
 
 # Palette de l'aéroport (style propre au jeu).
@@ -23,6 +25,16 @@ const C_GEM := Color("b58cff")
 const PAX_COLORS := [Color("ff7a59"), Color("1fb5a8"), Color("6c7ce0"), Color("f2b632"), Color("e05f9a"), Color("4caf6e")]
 const GATE_NAMES := ["A", "B", "C"]
 const CORRIDOR_H := 30.0
+const C_BUS_ARR := Color("ffd27d")
+const C_BUS_DEP := Color("4f8fe0")
+# Extérieur : trottoir, places de bus (garées nez vers le terminal), puis une voie de circulation.
+const OUTSIDE_H := 140.0
+const BUS_LEN := 76.0
+const BUS_W := 32.0
+const BUS_TURN_R := 40.0
+const BUS_SPEED := 170.0
+const BUS_GAP := 92.0
+const BAY_OFFSETS := [0.0, 56.0, -56.0, 112.0]
 
 class Pax:
 	var pos: Vector2
@@ -38,6 +50,20 @@ class Pax:
 	var jit := Vector2.ZERO    # petit décalage pour ne pas suivre tous la même ligne
 	var phase := 0.0           # balancement de la marche
 	var desk_x := 0.0          # poste où le passager est servi
+	var arriving := false      # descend d'un avion et quitte l'aéroport
+	var bus: Bus = null        # bus de départ vers lequel il marche
+
+
+class Bus:
+	var kind := "arr"          # "arr" amène des voyageurs, "dep" emmène ceux qui arrivent
+	var state: int = BusState.LANE_IN
+	var pos := Vector2()
+	var ang := 0.0             # 0 = vers la droite
+	var bay: Dictionary = {}
+	var load := 0
+	var reserved := 0          # voyageurs en route vers le bus
+	var t := 0.0
+	var timer := 0.0
 
 
 class Jet:
@@ -49,6 +75,7 @@ class Jet:
 	var seats := 10
 	var board_timer := 0.0
 	var delayed := false       # bloqué par un événement "retard"
+	var to_deplane := 0        # voyageurs encore à bord à l'arrivée
 
 
 var pax: Array = []
@@ -68,15 +95,20 @@ var corridor_y := 0.0
 var aisle_x := 0.0               # allée entre les commerces et le reste du terminal
 var mirror := false
 var entrance := Vector2()
-var bus_stop := Vector2()
+var exit_door := Vector2()       # sortie des voyageurs à l'arrivée
+var park_y := 0.0                # centre d'un bus garé
+var lane_y := 0.0                # milieu de la voie de circulation
+var bays := {"arr": [], "dep": []}  # places de bus : {x, bus, cd}
+var buses: Array = []
+var pending := []                # bus en attente d'entrer sur la voie (embouteillage)
+var curb: Array = []             # voyageurs à l'arrivée qui attendent un bus
+var buses_done := {"arr": 0, "dep": 0}  # bus repartis (pour les tests)
 var terminal_rect := Rect2()
 var apron_h := 0.0
 var road_y := 0.0
 var floor_color := Color("f6f1e7")
 var accent := C_CORAL
 
-var spawn_timer := 0.0
-var bus_anim := 0.0
 var play_time := 0.0
 var texts: Array = []            # {pos, text, t, color}
 var events: Array = []           # {kind, pos, t, plane}
@@ -102,6 +134,10 @@ func reset_sim() -> void:
 	pax.clear()
 	texts.clear()
 	events.clear()
+	buses.clear()
+	pending.clear()
+	curb.clear()
+	bays = {"arr": [], "dep": []}
 	event_timer = GameData.EVENT_FIRST_DELAY
 	stations.clear()
 	zone_slots.clear()
@@ -128,8 +164,10 @@ func _layout() -> void:
 	accent = d["accent"]
 	plane_scale = float(d["plane_scale"])
 	mirror = d["mirror"]
-	apron_h = h * 0.25
-	road_y = h - h * 0.11
+	apron_h = h * 0.22
+	road_y = h - OUTSIDE_H
+	park_y = road_y + 52.0
+	lane_y = road_y + 114.0
 	plane_dock_y = apron_h - 4.0 - 120.0 * plane_scale
 	terminal_rect = Rect2(16, apron_h + 14, w - 32, road_y - apron_h - 26)
 	var t := terminal_rect
@@ -141,8 +179,8 @@ func _layout() -> void:
 	var zx := t.end.x - left_w if mirror else t.position.x + 10
 	hall_rect = Rect2(rx, top, rw, (t.end.y - top) * 0.30)
 	aisle_x = (zx - 7.0) if mirror else (rx - 7.0)
+	exit_door = Vector2(aisle_x, t.end.y - 2)
 	entrance = Vector2(rx + rw * (0.28 if mirror else 0.72), t.end.y - 2)
-	bus_stop = Vector2(entrance.x, road_y + (h - road_y) * 0.5)
 	# Zones commerciales : une colonne sur le côté.
 	var zones := Game.zone_ids()
 	var zh := (t.end.y - top - 4) / 3.0
@@ -199,6 +237,20 @@ func _rebuild_desks() -> void:
 	if stations.has("passport"):
 		_set_desks("passport", GameData.security_lanes(dl))
 	_layout_gates()
+	_layout_bays()
+
+
+## Places de bus : arrivées sous l'entrée, départs sous la sortie. Une place achetée
+## ne déplace pas les autres (décalages fixes).
+func _layout_bays() -> void:
+	for kind in ["arr", "dep"]:
+		var n := Game.bay_count(kind)
+		var cx := entrance.x if kind == "arr" else exit_door.x
+		var list: Array = bays[kind]
+		while list.size() < n:
+			list.append({"kind": kind, "bus": null, "cd": 0.5 * list.size()})
+		for i in list.size():
+			list[i]["x"] = clampf(cx + BAY_OFFSETS[i], BUS_TURN_R + 20.0, size.x - 24.0)
 
 
 ## Portes et avions : de 1 à 3, répartis sur le tarmac à gauche du panneau des revenus.
@@ -355,7 +407,7 @@ func step(delta: float) -> void:
 	for p in pax:
 		_move(p, speed * p.speed * delta)
 	pax = pax.filter(func(p): return p.state != P.BOARDED)
-	_spawn(delta)
+	_update_buses(delta)
 	var svc := Game.val("desk_speed")
 	_update_station("checkin", svc, delta)
 	_update_station("security", svc * 0.9, delta)
@@ -369,7 +421,6 @@ func step(delta: float) -> void:
 		t["t"] += delta
 		t["pos"] = t["pos"] + Vector2(0, -30.0 * delta)
 	texts = texts.filter(func(t): return t["t"] < 1.4)
-	bus_anim += delta
 	Game.update_income_rate(play_time)
 
 
@@ -401,25 +452,214 @@ func _arrived(p: Pax) -> void:
 			p.state = P.SEATED
 		P.TO_PLANE:
 			_board(p)
+		P.TO_EXIT:
+			p.state = P.AT_CURB
+			curb.append(p)
+		P.TO_BUS:
+			p.state = P.BOARDED
+			p.bus.reserved -= 1
+			p.bus.load += 1
 
 
-## Plus il y a de portes, plus il y a de vols, donc de passagers.
-func _spawn(delta: float) -> void:
-	spawn_timer -= delta
-	if spawn_timer > 0.0:
-		return
-	spawn_timer = 60.0 / Game.arrivals_per_min() * _rng.randf_range(0.7, 1.3)
-	var q: Array = stations["checkin"]["queue"]
-	if pax.size() >= Game.max_pax_in_terminal() or q.size() >= GameData.CHECKIN_QUEUE_MAX:
-		return
+func _new_pax(pos: Vector2) -> Pax:
 	var p := Pax.new()
-	p.pos = bus_stop + Vector2(_rng.randf_range(-20, 20), -6)
+	p.pos = pos
 	p.color = PAX_COLORS[_rng.randi() % PAX_COLORS.size()]
 	p.speed = _rng.randf_range(0.88, 1.12)
 	p.jit = Vector2(_rng.randf_range(-5, 5), _rng.randf_range(-4, 4))
 	p.phase = _rng.randf() * TAU
 	pax.append(p)
-	_enqueue(p, "checkin")
+	return p
+
+
+## Un voyageur descend d'un bus d'arrivée, si le terminal a la place de l'accueillir.
+func _can_take_departing() -> bool:
+	var q: Array = stations["checkin"]["queue"]
+	if q.size() >= GameData.CHECKIN_QUEUE_MAX:
+		return false
+	var n := 0
+	for p in pax:
+		if not p.arriving:
+			n += 1
+	return n < Game.max_pax_in_terminal()
+
+
+# --- Bus et circulation ----------------------------------------------------
+
+func _update_buses(delta: float) -> void:
+	# Chaque place libre réclame un bus après un court délai.
+	for kind in bays:
+		for bay in bays[kind]:
+			if bay["bus"] == null:
+				bay["cd"] -= delta
+				if bay["cd"] <= 0.0:
+					var b := Bus.new()
+					b.kind = kind
+					b.bay = bay
+					b.load = GameData.BUS_CAPACITY if kind == "arr" else 0
+					bay["bus"] = b
+					pending.append(b)
+	# Entrée sur la voie quand le début de la voie est libre.
+	if not pending.is_empty() and _lane_free(-BUS_LEN, BUS_GAP - BUS_LEN * 0.5):
+		var b: Bus = pending.pop_front()
+		b.pos = Vector2(-BUS_LEN * 0.5, lane_y)
+		b.ang = 0.0
+		b.state = BusState.LANE_IN
+		buses.append(b)
+	for b in buses:
+		_update_bus(b, delta)
+	buses = buses.filter(func(b): return b.state != BusState.GONE)
+
+
+## Position sur la voie d'un bus qui l'occupe (en circulation ou en train de tourner),
+## ou NAN s'il est garé.
+func _lane_x(o: Bus) -> float:
+	if o.state == BusState.LANE_IN or o.state == BusState.LANE_OUT:
+		return o.pos.x
+	if (o.state == BusState.ARC_IN or o.state == BusState.ARC_OUT) and o.t < 0.7:
+		return float(o.bay["x"]) - BUS_TURN_R
+	return NAN
+
+
+## Aucun bus sur la voie entre x0 et x1 ?
+func _lane_free(x0: float, x1: float) -> bool:
+	for o in buses:
+		var ox := _lane_x(o)
+		if not is_nan(ox) and ox >= x0 and ox <= x1:
+			return false
+	return true
+
+
+## Le bus peut-il avancer ? Seuls les bus strictement devant lui comptent, donc le
+## premier de la file avance toujours : pas de blocage mutuel.
+func _ahead_free(me: Bus) -> bool:
+	var x := me.pos.x
+	for o in buses:
+		if o == me:
+			continue
+		var ox := _lane_x(o)
+		if is_nan(ox):
+			continue
+		var ahead: bool = ox > x + 0.01 or (absf(ox - x) <= 0.01 and o.get_instance_id() > me.get_instance_id())
+		if ahead and ox - x < BUS_GAP:
+			return false
+	return true
+
+
+func _arc_pos(b: Bus, t: float) -> void:
+	# t = 0 sur la voie (vers la droite), t = 1 face à la place (vers le haut).
+	var th := PI * 0.5 * (1.0 - t)
+	var c := Vector2(float(b.bay["x"]) - BUS_TURN_R, lane_y - BUS_TURN_R)
+	b.pos = c + Vector2(cos(th), sin(th)) * BUS_TURN_R
+	b.ang = atan2(-cos(th), sin(th))
+
+
+func _update_bus(b: Bus, delta: float) -> void:
+	var bx: float = b.bay["x"]
+	var arc_len := PI * 0.5 * BUS_TURN_R
+	match b.state:
+		BusState.LANE_IN:
+			var target := bx - BUS_TURN_R
+			if _ahead_free(b):
+				b.pos.x = move_toward(b.pos.x, target, BUS_SPEED * delta)
+			if is_equal_approx(b.pos.x, target):
+				b.state = BusState.ARC_IN
+				b.t = 0.0
+		BusState.ARC_IN:
+			b.t = minf(1.0, b.t + BUS_SPEED * 0.6 * delta / arc_len)
+			_arc_pos(b, b.t)
+			if b.t >= 1.0:
+				b.state = BusState.PARK_IN
+		BusState.PARK_IN:
+			b.pos.y = move_toward(b.pos.y, park_y, BUS_SPEED * 0.5 * delta)
+			if is_equal_approx(b.pos.y, park_y):
+				b.state = BusState.PARKED
+				b.timer = 0.4
+		BusState.PARKED:
+			b.timer -= delta
+			if b.kind == "arr":
+				if b.load <= 0:
+					if b.timer <= 0.0:
+						b.state = BusState.PARK_OUT
+				elif b.timer <= 0.0 and _can_take_departing():
+					var p := _new_pax(Vector2(bx + _rng.randf_range(-6, 6), park_y - BUS_LEN * 0.5 + 4))
+					_enqueue(p, "checkin")
+					b.load -= 1
+					b.timer = 60.0 / Game.val("shuttle") * _rng.randf_range(0.7, 1.3)
+					if b.load <= 0:
+						b.timer = 0.6
+			else:
+				if b.load >= GameData.BUS_CAPACITY:
+					b.state = BusState.PARK_OUT
+				elif b.timer <= 0.0 and not curb.is_empty() and b.load + b.reserved < GameData.BUS_CAPACITY:
+					var p: Pax = curb.pop_front()
+					p.state = P.TO_BUS
+					p.bus = b
+					b.reserved += 1
+					_walk(p, [Vector2(bx + _rng.randf_range(-6, 6), park_y - BUS_LEN * 0.5 + 2)])
+					b.timer = 0.12
+		BusState.PARK_OUT:
+			# Le bus de départ attend que tous ses voyageurs soient montés.
+			if b.reserved > 0:
+				return
+			var arc_y := lane_y - BUS_TURN_R
+			# Le bus ne commence à reculer que si la voie est dégagée derrière et devant lui.
+			if b.pos.y < park_y + 0.5:
+				var px := bx - BUS_TURN_R
+				if not _lane_free(px - BUS_GAP * 1.5, px + BUS_GAP):
+					return
+			b.pos.y = move_toward(b.pos.y, arc_y, BUS_SPEED * 0.4 * delta)
+			if is_equal_approx(b.pos.y, arc_y):
+				b.state = BusState.ARC_OUT
+				b.t = 1.0
+		BusState.ARC_OUT:
+			b.t = maxf(0.0, b.t - BUS_SPEED * 0.5 * delta / arc_len)
+			_arc_pos(b, b.t)
+			if b.t <= 0.0:
+				b.state = BusState.LANE_OUT
+				b.bay["bus"] = null
+				b.bay["cd"] = GameData.BUS_DELAY
+		BusState.LANE_OUT:
+			if _ahead_free(b):
+				b.pos.x += BUS_SPEED * delta
+			if b.pos.x > size.x + BUS_LEN:
+				b.state = BusState.GONE
+				buses_done[b.kind] += 1
+
+
+## Voyageur arrivé : file vers le trottoir, devant les places des bus de départ.
+func _to_exit(p: Pax, before: Array) -> void:
+	p.state = P.TO_EXIT
+	var list: Array = bays["dep"]
+	var x0: float = exit_door.x
+	var x1: float = exit_door.x
+	for bay in list:
+		x0 = minf(x0, float(bay["x"]))
+		x1 = maxf(x1, float(bay["x"]))
+	var spot := Vector2(_rng.randf_range(x0 - 26.0, x1 + 26.0), _rng.randf_range(road_y - 2.0, road_y + 10.0))
+	_walk(p, before + [Vector2(exit_door.x, exit_door.y - 8.0), Vector2(exit_door.x, road_y), spot])
+
+
+## Un voyageur descend de l'avion i, passe éventuellement par un commerce, puis sort.
+func _deplane(i: int) -> void:
+	var door := _door(i)
+	var p := _new_pax(Vector2(plane_x[i] + 8.0 * plane_scale, door.y))
+	p.arriving = true
+	var pts := [door, Vector2(gate_x[i], corridor_y), Vector2(aisle_x, corridor_y)]
+	var zones := Game.open_zones()
+	if zones.size() > 0 and _rng.randf() < Game.val("shop_chance"):
+		var z: String = zones[_rng.randi() % zones.size()]
+		var slots: Array = zone_slots[z]
+		var free := slots.find(null)
+		if free >= 0:
+			slots[free] = p
+			p.shop = z
+			p.slot = free
+			p.state = P.TO_SHOP
+			var zd := _zone_door(z)
+			_walk(p, pts + [Vector2(aisle_x, zd.y), zd, _shop_spot(z, free)])
+			return
+	_to_exit(p, pts)
 
 
 func _enqueue(p: Pax, key: String) -> void:
@@ -427,7 +667,7 @@ func _enqueue(p: Pax, key: String) -> void:
 	var q: Array = st["queue"]
 	q.append(p)
 	p.state = P.WALK_QUEUE
-	_walk(p, [Vector2(entrance.x, entrance.y - 10.0), _queue_spot(st, q.size() - 1)])
+	_walk(p, [Vector2(entrance.x, road_y), Vector2(entrance.x, entrance.y - 10.0), _queue_spot(st, q.size() - 1)])
 
 
 func _update_station(key: String, service: float, delta: float) -> void:
@@ -488,15 +728,18 @@ func _leave_station(key: String, p: Pax) -> bool:
 			p.shop = z
 			p.slot = free
 			p.state = P.TO_SHOP
-			var r: Rect2 = zone_rects[z]
 			var door := _zone_door(z)
-			var spot := r.position + Vector2(r.size.x * (0.25 + 0.5 * (free % 2)), r.size.y * (0.45 + 0.3 * int(free / 2)))
-			_walk(p, [out, Vector2(aisle_x, out.y), Vector2(aisle_x, door.y), door, spot])
+			_walk(p, [out, Vector2(aisle_x, out.y), Vector2(aisle_x, door.y), door, _shop_spot(z, free)])
 			return true
 	return _to_seat(p, [out])
 
 
 ## Envoie le passager vers un siège libre (au hasard), en passant par before.
+func _shop_spot(z: String, slot: int) -> Vector2:
+	var r: Rect2 = zone_rects[z]
+	return r.position + Vector2(r.size.x * (0.25 + 0.5 * (slot % 2)), r.size.y * (0.45 + 0.3 * int(slot / 2)))
+
+
 func _to_seat(p: Pax, before: Array = []) -> bool:
 	var free: Array = []
 	for i in hall_occupant.size():
@@ -523,8 +766,16 @@ func _update_shops(delta: float) -> void:
 			if sp.state != P.SHOPPING:
 				continue
 			sp.timer -= delta
+			if sp.timer > 0.0:
+				continue
 			var door := _zone_door(z)
-			if sp.timer <= 0.0 and _to_seat(sp, [door, Vector2(aisle_x, door.y), Vector2(aisle_x, hall_rect.end.y + 8.0)]):
+			var done := false
+			if sp.arriving:
+				_to_exit(sp, [door, Vector2(aisle_x, door.y)])
+				done = true
+			else:
+				done = _to_seat(sp, [door, Vector2(aisle_x, door.y), Vector2(aisle_x, hall_rect.end.y + 8.0)])
+			if done:
 				slots[i] = null
 				var gain := Game.shop_price(z)
 				Game.earn(gain)
@@ -548,9 +799,18 @@ func _update_plane(i: int, delta: float) -> void:
 				pl.onboard = 0
 				pl.boarding = 0
 				pl.seats = Game.plane_seats()
+				pl.to_deplane = pl.seats
 		JetState.DOCKED:
-			pl.timer += delta
 			pl.board_timer -= delta
+			if pl.to_deplane > 0:
+				# Descente des voyageurs, ralentie si le trottoir est bondé (pas assez de bus).
+				pl.timer = 0.0
+				if pl.board_timer <= 0.0 and curb.size() < GameData.CURB_MAX:
+					_deplane(i)
+					pl.to_deplane -= 1
+					pl.board_timer = 0.18
+				return
+			pl.timer += delta
 			if pl.board_timer <= 0.0 and pl.onboard + pl.boarding < pl.seats:
 				var best := -1
 				for s in hall_occupant.size():
@@ -705,14 +965,12 @@ func _draw() -> void:
 	draw_rect(Rect2(0, 0, w, apron_h + 8), C_TARMAC)
 	for i in plane_x.size():
 		_dashed_line(Vector2(plane_x[i], 0), Vector2(plane_x[i], apron_h), C_TARMAC_LINE, 3.0, 14.0)
-	# Route + navette
-	draw_rect(Rect2(0, road_y, w, h - road_y), C_ROAD)
-	_dashed_line(Vector2(0, road_y + (h - road_y) * 0.5), Vector2(w, road_y + (h - road_y) * 0.5), Color(1, 1, 1, 0.5), 2.0, 22.0)
-	_draw_shuttle(bus_stop + Vector2(-70, 0))
+	_draw_outside()
 	# Terminal
 	_rounded(terminal_rect.grow(6), C_WALL, 18)
 	_rounded(terminal_rect, floor_color, 14)
 	draw_rect(Rect2(entrance.x - 26, terminal_rect.end.y - 4, 52, 12), floor_color)
+	draw_rect(Rect2(exit_door.x - 20, terminal_rect.end.y - 4, 40, 12), floor_color)
 	_draw_corridor()
 	_draw_hall()
 	_draw_station("checkin", "Enregistrement", C_TEAL)
@@ -723,8 +981,11 @@ func _draw() -> void:
 	# Avions + passerelles
 	for i in mini(planes.size(), plane_x.size()):
 		_draw_plane(i)
+	for b in buses:
+		_draw_bus(b)
 	for p in pax:
 		_draw_pax(p)
+	_draw_bus_labels()
 	for e in events:
 		_draw_event(e)
 	for t in texts:
@@ -759,12 +1020,60 @@ func _dashed_line(a: Vector2, b: Vector2, c: Color, width: float, dash: float) -
 		t += dash * 2.0
 
 
-func _draw_shuttle(pos: Vector2) -> void:
-	var bob := sin(bus_anim * 3.0) * 1.0
-	_rounded(Rect2(pos.x - 60, pos.y - 18 + bob, 140, 36), C_SAND, 10)
-	for i in 6:
-		draw_rect(Rect2(pos.x - 50 + i * 20, pos.y - 10 + bob, 14, 10), Color("3a4a5e"))
-	draw_rect(Rect2(pos.x + 62, pos.y - 14 + bob, 10, 28), Color("3a4a5e"))
+## Trottoir, places de bus marquées au sol et voie de circulation.
+func _draw_outside() -> void:
+	var w := size.x
+	var h := size.y
+	draw_rect(Rect2(0, road_y - 8, w, h - road_y + 8), C_ROAD)
+	draw_rect(Rect2(0, road_y - 8, w, 22), Color("c9ced6"))
+	_dashed_line(Vector2(0, lane_y + 22), Vector2(w, lane_y + 22), Color(1, 1, 1, 0.25), 2.0, 22.0)
+	for kind in bays:
+		var col := C_BUS_ARR if kind == "arr" else C_BUS_DEP
+		for bay in bays[kind]:
+			var x: float = bay["x"]
+			var top := road_y + 14.0
+			draw_line(Vector2(x - 25, top), Vector2(x - 25, top + 80), Color(1, 1, 1, 0.55), 2.0)
+			draw_line(Vector2(x + 25, top), Vector2(x + 25, top + 80), Color(1, 1, 1, 0.55), 2.0)
+			draw_rect(Rect2(x - 25, top, 50, 4), col)
+	# Panneaux au-dessus des portes du terminal.
+	_pill(Vector2(entrance.x, road_y + 4), "Départs", C_BUS_ARR.darkened(0.35))
+	_pill(Vector2(exit_door.x, road_y + 4), "Arrivées", C_BUS_DEP.darkened(0.2))
+	# Bus qui attendent d'entrer : embouteillage hors de l'écran.
+	if pending.size() > 0:
+		_pill(Vector2(34, lane_y - 30), "+%d bus" % pending.size(), C_CORAL)
+
+
+func _pill(c: Vector2, text: String, col: Color) -> void:
+	var fs := 13
+	var sz := _font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, fs)
+	_rounded(Rect2(c.x - sz.x * 0.5 - 7, c.y - 9, sz.x + 14, 18), col, 9)
+	_label(c, text, fs, Color.WHITE, true)
+
+
+func _draw_bus(b: Bus) -> void:
+	var col := C_BUS_ARR if b.kind == "arr" else C_BUS_DEP
+	draw_set_transform(b.pos, b.ang)
+	var L := BUS_LEN
+	var W := BUS_W
+	_rounded(Rect2(-L * 0.5 + 2, -W * 0.5 + 3, L, W), Color(0, 0, 0, 0.2), 8)
+	_rounded(Rect2(-L * 0.5, -W * 0.5, L, W), col, 8)
+	_rounded(Rect2(-L * 0.5 + 8, -W * 0.5 + 5, L - 24, W - 10), col.lightened(0.25), 4)
+	for k in 5:
+		draw_rect(Rect2(-L * 0.5 + 12 + k * 11, -W * 0.5 + 1, 7, 3), Color("3a4a5e"))
+		draw_rect(Rect2(-L * 0.5 + 12 + k * 11, W * 0.5 - 4, 7, 3), Color("3a4a5e"))
+	draw_rect(Rect2(L * 0.5 - 10, -W * 0.5 + 4, 6, W - 8), Color("3a4a5e"))
+	draw_set_transform(Vector2.ZERO)
+
+
+## Nombre de voyageurs à bord des bus garés.
+func _draw_bus_labels() -> void:
+	for b in buses:
+		if b.state != BusState.PARKED:
+			continue
+		var c: Vector2 = b.pos + Vector2(0, 10)
+		var txt := str(b.load)
+		_rounded(Rect2(c.x - 16, c.y - 9, 32, 18), Color(0, 0, 0, 0.55), 9)
+		_label(c, txt, 13, Color.WHITE, true)
 
 
 ## Couloir le long des portes, en haut du terminal.
@@ -909,6 +1218,8 @@ func _draw_pax(p: Pax) -> void:
 	draw_circle(p.pos + Vector2(0, 2), 7, Color(0, 0, 0, 0.18))
 	draw_circle(p.pos + bob, 7, p.color)
 	draw_circle(p.pos + bob + Vector2(0, -2), 3, Color(1, 1, 1, 0.75))
+	if p.arriving:
+		draw_rect(Rect2(p.pos.x + 5, p.pos.y + bob.y - 1, 6, 7), Color("6b4a32"))
 
 
 ## Bulle à toucher : anneau qui pulse, cercle du temps restant et légende.

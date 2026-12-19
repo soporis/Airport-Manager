@@ -41,10 +41,11 @@ func _process(_delta: float) -> bool:
 					if view.events[e]["t"] > 3.0:
 						view.claim_event(e)
 						break
-		print("min %2d | %-9s | coins %-8s | gagné/min %-8s | vols %d | pax %d | pax en terminal %d | portes %d | événements %d | remplissage %d%%" % [
+		print("min %2d | %-9s | coins %-8s | gagné/min %-8s | vols %d | pax %d | pax en terminal %d | portes %d | événements %d | remplissage %d%% | bus %s | trottoir %d" % [
 			m + 1, game.current_airport, GameData.fmt(game.coins), GameData.fmt(game.stats["earned"] - before),
 			game.stats["flights"], game.stats["pax"], view.pax.size(), game.gate_count(), view.events_claimed,
-			roundi(100.0 * (game.stats["pax"] - pax_before) / maxf(1, view.seats_flown - seats_before))])
+			roundi(100.0 * (game.stats["pax"] - pax_before) / maxf(1, view.seats_flown - seats_before)),
+			view.buses_done, view.curb.size()])
 		if OS.get_environment("SIM_DEBUG") != "":
 			var counts := {}
 			for p in view.pax:
@@ -62,6 +63,9 @@ func _process(_delta: float) -> bool:
 	if game.airports["lyon"]["upgrades"]["gates"] < 1:
 		push_error("La deuxième porte de Lyon n'a jamais été achetée")
 		ok = false
+	if view.buses_done["arr"] < 3 or view.buses_done["dep"] < 3:
+		push_error("Les bus ne tournent pas : %s" % view.buses_done)
+		ok = false
 	if game.stats["earned"] <= 1000.0:
 		push_error("Revenus trop faibles")
 		ok = false
@@ -72,6 +76,10 @@ func _process(_delta: float) -> bool:
 	if absf(game.coins - coins) > maxf(0.01, absf(coins) * 1e-9):
 		push_error("Sauvegarde incohérente")
 		ok = false
+	if OS.get_environment("SIM_DEBUG") != "":
+		for b in view.buses:
+			print("   bus ", b.kind, " état ", b.state, " pos ", b.pos, " charge ", b.load, " réservés ", b.reserved)
+		print("   en attente ", view.pending.size(), " trottoir ", view.curb.size())
 	print("RESULTAT: ", "OK" if ok else "ECHEC")
 	quit(0 if ok else 1)
 	return true

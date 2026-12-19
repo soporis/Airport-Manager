@@ -241,9 +241,14 @@ func gate_count() -> int:
 	return int(val("gates"))
 
 
-## Voyageurs amenés par minute : navettes × nombre de portes (plus de vols, plus de monde).
+## Places de bus pour les arrivées ("arr") ou les départs ("dep").
+func bay_count(kind: String) -> int:
+	return int(val(kind + "_bays"))
+
+
+## Voyageurs amenés par minute quand tous les bus d'arrivée sont garés.
 func arrivals_per_min() -> float:
-	return val("shuttle") * gate_count()
+	return val("shuttle") * bay_count("arr")
 
 
 func max_pax_in_terminal() -> int:
