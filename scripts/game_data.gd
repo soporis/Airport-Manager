@@ -18,7 +18,7 @@ const AIRPORTS := [
 		"gates": 2, "seat_bonus": 0, "plane_scale": 0.62, "passport": false, "mirror": false,
 		"zones": ["cafe", "boutique", "salon"], "floor": Color("f6f1e7"), "accent": Color("ff7a59")},
 	{"id": "lisbonne", "name": "Lisbonne", "map": Vector2(0.16, 0.40), "open_cost": 120000.0, "mult": 9.0, "cost_mult": 12.0, "gems": 15,
-		"gates": 3, "seat_bonus": 2, "plane_scale": 0.66, "passport": false, "mirror": true,
+		"gates": 3, "seat_bonus": 2, "plane_scale": 0.66, "passport": true, "mirror": true,
 		"zones": ["pastelaria", "librairie", "salon"], "floor": Color("eef4f8"), "accent": Color("2f7fd1")},
 	{"id": "marrakech", "name": "Marrakech", "map": Vector2(0.40, 0.60), "open_cost": 1.0e7, "mult": 80.0, "cost_mult": 140.0, "gems": 20,
 		"gates": 3, "seat_bonus": 4, "plane_scale": 0.68, "passport": true, "mirror": false,
