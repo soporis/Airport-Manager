@@ -664,7 +664,7 @@ func _update_shops(delta: float) -> void:
 			if done:
 				slots[i] = null
 				var gain := Game.shop_price(z)
-				Game.earn(gain)
+				Game.earn(gain, true, "commerces")
 				_text(zone_rects[z].get_center() + Vector2(0, -10), "+" + GameData.fmt(gain), C_TEAL)
 
 

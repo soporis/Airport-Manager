@@ -60,8 +60,9 @@ func _process(_delta: float) -> bool:
 					if view.events[e]["t"] > 3.0:
 						view.claim_event(e)
 						break
-		print("min %2d | %-9s | coins %-8s | gagné/min %-8s | vols %d | pax %d | pax en terminal %d | portes %d | événements %d | remplissage %d%% | bus %s | trottoir %d" % [
+		print("min %2d | %-9s | coins %-8s | gagné/min %-8s | dépenses/min %-8s | vols %d | pax %d | pax en terminal %d | portes %d | événements %d | remplissage %d%% | bus %s | trottoir %d" % [
 			m + 1, game.current_airport, GameData.fmt(game.coins), GameData.fmt(game.stats["earned"] - before),
+			GameData.fmt(game.upkeep_per_min()),
 			game.stats["flights"], game.stats["pax"], view.pax.size(), game.gate_count(), totals["events"] + view.events_claimed,
 			roundi(100.0 * (game.stats["pax"] - pax_before) / maxf(1, view.seats_flown - seats_before)),
 			view.buses_done, view.curb.size()])

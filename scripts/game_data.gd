@@ -135,7 +135,7 @@ const BUILD_ITEMS := {
 		"desc": "+1 portique"},
 	"passport": {"name": "Contrôle des passeports", "short": "Passeports", "kind": "desk", "base_cost": 180.0, "growth": 2.2, "max": 6,
 		"desc": "+1 aubette"},
-	"hall": {"name": "Salle d'embarquement", "short": "Salle", "kind": "room", "w": 6, "h": 3, "seats": 12,
+	"hall": {"name": "Salle d'embarquement", "short": "Embarquement", "kind": "room", "w": 6, "h": 3, "seats": 12,
 		"base_cost": 300.0, "growth": 2.6, "max": 4, "desc": "+12 sièges"},
 	"plant": {"name": "Plante verte", "short": "Plante", "kind": "deco", "w": 1, "h": 1, "base_cost": 4.0, "growth": 1.25, "max": 20,
 		"desc": "Pour le décor"},
@@ -151,6 +151,15 @@ const STARTER_LAYOUT := [
 	{"k": "security", "x": 16, "y": 9},
 	{"k": "checkin", "x": 20, "y": 9},
 ]
+## Comptes : à partir de cet aéroport (Séoul), le terminal a des dépenses récurrentes
+## (par minute, multipliées par le multiplicateur de revenus de l'aéroport) et
+## l'onglet Comptes détaille recettes et dépenses.
+const LEDGER_FROM := 4
+const UPKEEP := {"desk": 120.0, "hall": 60.0, "zone": 80.0, "plant": 1.0, "gate": 150.0}
+const LEDGER_INCOME := [["billets", "Billets"], ["commerces", "Commerces"], ["evenements", "Événements"], ["reventes", "Reventes"]]
+const LEDGER_EXPENSE := [["salaires", "Salaires des agents"], ["entretien", "Entretien"], ["redevances", "Redevances des portes"],
+	["mobilier", "Achat de mobilier"]]
+
 ## Remboursement à la revente d'un élément.
 const SELL_REFUND := 0.5
 
@@ -165,6 +174,22 @@ static func airport_index(id: String) -> int:
 static func airport_def(id: String) -> Dictionary:
 	var i := airport_index(id)
 	return AIRPORTS[i] if i >= 0 else AIRPORTS[0]
+
+
+static func has_ledger(id: String) -> bool:
+	return airport_index(id) >= LEDGER_FROM
+
+
+## Dépense récurrente d'un élément de plan, par minute, avant multiplicateur.
+static func item_upkeep(k: String) -> float:
+	if ZONES.has(k):
+		return UPKEEP["zone"]
+	match BUILD_ITEMS[k]["kind"]:
+		"desk":
+			return UPKEEP["desk"]
+		"room":
+			return UPKEEP["hall"]
+	return UPKEEP["plant"]
 
 
 static func is_free_build(id: String) -> bool:

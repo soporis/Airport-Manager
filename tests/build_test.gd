@@ -131,6 +131,24 @@ func _process(_delta: float) -> bool:
 		_check(after[i]["k"] == before[i]["k"] and int(after[i]["x"]) == int(before[i]["x"]) and int(after[i]["y"]) == int(before[i]["y"]),
 			"Élément %d différent après sauvegarde" % i)
 
+	# Séoul : dépenses récurrentes et achats de mobilier dans les comptes.
+	_check(not game.has_ledger(), "Montréal ne doit pas avoir de comptes")
+	game._ensure_airport("seoul")
+	game.travel_to("seoul")
+	view = main.airport_view
+	view.set_process(false)
+	_check(game.has_ledger(), "Séoul doit avoir des comptes")
+	_check(game.upkeep_per_min() > 0.0, "Pas de dépenses récurrentes à Séoul")
+	var coins_s: float = game.coins
+	_check(view.auto_place("hall"), "Pose d'une salle impossible à Séoul")
+	_check(float(game.ledger_totals().get("mobilier", 0.0)) < 0.0, "Achat de mobilier absent des comptes")
+	_run(view, game, 120.0)
+	var tot: Dictionary = game.ledger_totals()
+	_check(float(tot.get("salaires", 0.0)) < 0.0 and float(tot.get("redevances", 0.0)) < 0.0, "Dépenses récurrentes absentes : %s" % tot)
+	_check(float(tot.get("billets", 0.0)) > 0.0, "Recettes des billets absentes : %s" % tot)
+	_check(game.coins < coins_s, "Les pièces n'ont pas diminué")
+	print("comptes Séoul ", tot)
+
 	# Retour à Lyon : plan fixe.
 	game.travel_to("lyon")
 	_check(not main.airport_view.has_method("auto_place"), "Lyon doit revenir au plan fixe")

@@ -800,7 +800,7 @@ func _update_shops(delta: float) -> void:
 			if done:
 				slots[i] = null
 				var gain := Game.shop_price(z)
-				Game.earn(gain)
+				Game.earn(gain, true, "commerces")
 				_text(zone_rects[z].get_center() + Vector2(0, -10), "+" + GameData.fmt(gain), C_TEAL)
 
 
@@ -969,7 +969,7 @@ func claim_event(idx: int) -> bool:
 		_text(e["pos"], "+%d gemmes" % int(def["gems"]), C_GEM)
 	else:
 		var gain := Game.event_coins(kind)
-		Game.earn(gain)
+		Game.earn(gain, true, "evenements")
 		_text(e["pos"], "+" + GameData.fmt(gain), C_SAND)
 	events_claimed += 1
 	return true
