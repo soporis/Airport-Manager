@@ -9,6 +9,7 @@ enum Cell { FREE, SOLID, WALK, LANE }
 
 const QUEUE_CAP := 12
 const LANE_WEIGHT := 4.0
+const OFF_CORRIDOR_WEIGHT := 2.5
 const C_OK := Color(0.2, 0.75, 0.45, 0.38)
 const C_BAD := Color(0.9, 0.25, 0.2, 0.38)
 
@@ -22,6 +23,8 @@ var objs: Array = []             # éléments posés : {d, k, type, cell, ...}
 var seat_room: Array = []        # salle de chaque siège (parallèle à hall_seats)
 var waiting: Array = []          # passagers dont le guichet ou le siège a disparu
 var ent_cell := Vector2i()
+var corridor: Dictionary = {}    # cases des couloirs de circulation (dessinés au sol)
+var _corridor_gates := -1
 var exit_cell := Vector2i()
 
 # Mode plan
@@ -230,6 +233,8 @@ func _rebuild_desks() -> void:
 	if cs <= 0.0:
 		return
 	_layout_gates()
+	if gate_x.size() != _corridor_gates and not cells.is_empty():
+		_compute_corridors()
 	_layout_bays()
 
 
@@ -368,6 +373,7 @@ func _apply_layout() -> void:
 			if not zone_slots.has(o["k"]):
 				zone_slots[o["k"]] = [null, null, null, null]
 	_reroute_all()
+	_compute_corridors()
 	queue_redraw()
 
 
@@ -425,6 +431,103 @@ func _reroute_all() -> void:
 			P.TO_PLANE:
 				if p.pos.y > gorig.y and p.plane < gate_x.size():
 					p.path = _gate_path(p.pos, p.plane)
+
+
+## Couloirs : cases par lesquelles passent les trajets principaux des voyageurs
+## (entrée → enregistrement → sûreté → passeports → salles et commerces → portes,
+## et portes → commerces → sortie). Ils sont dessinés au sol.
+func _compute_corridors() -> void:
+	corridor.clear()
+	_corridor_gates = gate_x.size()
+	if cells.is_empty():
+		return
+	var gates := []
+	for i in gate_x.size():
+		gates.append(Vector2i(_gate_col(i), 0))
+	var stage_in := {}   # type de guichet -> cases d'arrivée (bas des files)
+	var stage_out := {}  # type de guichet -> cases de sortie
+	for k in chain:
+		stage_in[k] = []
+		stage_out[k] = []
+	var fronts := []
+	var shops := []
+	for o in objs:
+		match o["type"]:
+			"desk":
+				if stage_in.has(o["k"]):
+					stage_in[o["k"]].append(o["tail"])
+					stage_out[o["k"]].append(o["cell"] + Vector2i(0 if o["k"] == "security" else 1, 0))
+			"room":
+				fronts.append(o["front"])
+			"zone":
+				fronts.append(o["front"])
+				shops.append(o["front"])
+	var pairs := []
+	for c in stage_in.get("checkin", []):
+		pairs.append([ent_cell, c])
+	for i in chain.size() - 1:
+		pairs += _link(stage_out[chain[i]], stage_in[chain[i + 1]])
+	pairs += _link(stage_out.get(chain.back(), []), fronts)
+	pairs += _link(fronts, gates)
+	for g in gates:
+		pairs.append([g, exit_cell])
+	pairs += _link(gates, shops)
+	for f in shops:
+		pairs.append([f, exit_cell])
+	# Les trajets réutilisent les couloirs déjà tracés : on obtient un réseau net.
+	var ca := AStarGrid2D.new()
+	ca.region = astar.region
+	ca.cell_size = astar.cell_size
+	ca.offset = astar.offset
+	ca.diagonal_mode = AStarGrid2D.DIAGONAL_MODE_NEVER
+	ca.default_compute_heuristic = AStarGrid2D.HEURISTIC_MANHATTAN
+	ca.default_estimate_heuristic = AStarGrid2D.HEURISTIC_MANHATTAN
+	ca.update()
+	for y in GameData.GRID_ROWS:
+		for x in GameData.GRID_COLS:
+			var c := Vector2i(x, y)
+			match cells[_idx(c)]:
+				Cell.SOLID:
+					ca.set_point_solid(c, true)
+				Cell.LANE:
+					ca.set_point_weight_scale(c, 6.0)
+				_:
+					ca.set_point_weight_scale(c, 1.0 if y > 0 else 0.6)
+	for pr in pairs:
+		for c in ca.get_id_path(pr[0], pr[1]):
+			if cells[_idx(c)] != Cell.LANE:
+				corridor[c] = true
+				ca.set_point_weight_scale(c, 0.25)
+	# Les voyageurs préfèrent marcher dans les couloirs.
+	for y in GameData.GRID_ROWS:
+		for x in GameData.GRID_COLS:
+			var c := Vector2i(x, y)
+			var st := cells[_idx(c)]
+			if st == Cell.FREE or st == Cell.WALK:
+				astar.set_point_weight_scale(c, 1.0 if corridor.has(c) or y == 0 else OFF_CORRIDOR_WEIGHT)
+	queue_redraw()
+
+
+## Paires (départ, arrivée) : chaque départ vers l'arrivée la plus proche, et chaque
+## arrivée depuis le départ le plus proche.
+func _link(from: Array, to: Array) -> Array:
+	var out := []
+	if from.is_empty() or to.is_empty():
+		return out
+	for a in from:
+		out.append([a, _nearest(a, to)])
+	for b in to:
+		out.append([_nearest(b, from), b])
+	return out
+
+
+func _nearest(c: Vector2i, list: Array) -> Vector2i:
+	var best: Vector2i = list[0]
+	for o in list:
+		var d: int = absi(o.x - c.x) + absi(o.y - c.y)
+		if d < absi(best.x - c.x) + absi(best.y - c.y):
+			best = o
+	return best
 
 
 # --- Chemins ---------------------------------------------------------------
@@ -943,6 +1046,7 @@ func _update_bar() -> void:
 # --- Dessin ----------------------------------------------------------------
 
 func _draw_interior() -> void:
+	_draw_corridors()
 	if edit_mode:
 		var line := Color(0, 0, 0, 0.05)
 		for x in GameData.GRID_COLS + 1:
@@ -960,6 +1064,37 @@ func _draw_interior() -> void:
 		if selected["type"] == "desk":
 			r = r.grow_individual(0, ch, 0, ch * 3.0)
 		draw_rect(r.grow(3), accent, false, 3.0)
+
+
+## Couloirs au sol : bande plus foncée, bords marqués et pointillés au centre.
+func _draw_corridors() -> void:
+	var fill := floor_color.darkened(0.07)
+	var edge := floor_color.darkened(0.16)
+	for c in corridor:
+		draw_rect(Rect2(gorig + Vector2(c) * csv, csv), fill)
+	for c in corridor:
+		var r := Rect2(gorig + Vector2(c) * csv, csv)
+		var dirs := [[Vector2i.LEFT, r.position, Vector2(r.position.x, r.end.y)],
+			[Vector2i.RIGHT, Vector2(r.end.x, r.position.y), r.end],
+			[Vector2i.UP, r.position, Vector2(r.end.x, r.position.y)],
+			[Vector2i.DOWN, Vector2(r.position.x, r.end.y), r.end]]
+		for d in dirs:
+			var n: Vector2i = c + d[0]
+			# Bord du couloir là où il ne continue pas (sauf contre l'allée des portes).
+			if not corridor.has(n) and _in_grid(n) and not (n.y == 0 and c.y <= 1):
+				draw_line(d[1], d[2], edge, 2.0)
+	# Flèches discrètes au centre des couloirs droits.
+	var dash := Color(1, 1, 1, 0.75)
+	for c in corridor:
+		var h: bool = corridor.has(c + Vector2i.LEFT) and corridor.has(c + Vector2i.RIGHT) \
+			and not corridor.has(c + Vector2i.UP) and not corridor.has(c + Vector2i.DOWN)
+		var v: bool = corridor.has(c + Vector2i.UP) and corridor.has(c + Vector2i.DOWN) \
+			and not corridor.has(c + Vector2i.LEFT) and not corridor.has(c + Vector2i.RIGHT)
+		var p := cell_center(c)
+		if h:
+			draw_line(p - Vector2(cs * 0.25, 0), p + Vector2(cs * 0.25, 0), dash, 2.0)
+		elif v:
+			draw_line(p - Vector2(0, ch * 0.25), p + Vector2(0, ch * 0.25), dash, 2.0)
 
 
 func _draw_overlay() -> void:
