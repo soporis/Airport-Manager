@@ -22,7 +22,7 @@ var nav_buttons: Dictionary = {}
 var upgrade_tab := "terminal"
 var tab_buttons: Dictionary = {}
 var cards_box: HBoxContainer
-var zone_buttons: Dictionary = {}
+var zone_buttons: Array = []  # un bouton par emplacement de zone (0..2)
 var route_title: Label
 var route_info: Label
 var route_button: Button
@@ -67,7 +67,7 @@ func _ready() -> void:
 	_maybe_screenshot()
 
 
-## Outil de dev : `godot -- --screenshot=chemin.png --screen=home --wait=8`
+## Outil de dev : `godot -- --screenshot=chemin.png --screen=home --wait=8 [--airport=seoul --gates=3 --zones]`
 func _maybe_screenshot() -> void:
 	var args := {}
 	for a in OS.get_cmdline_user_args():
@@ -75,8 +75,24 @@ func _maybe_screenshot() -> void:
 		args[kv[0]] = kv[1] if kv.size() > 1 else ""
 	if not args.has("screenshot"):
 		return
+	# Les captures ne touchent pas à la sauvegarde du joueur.
+	Game.disable_save = true
 	if args.has("coins"):
 		Game.coins = float(args["coins"])
+	# --airport=id : ouvre les lignes jusqu'à cet aéroport et s'y rend.
+	# --gates=n : nombre de portes ; --zones : ouvre toutes les zones commerciales.
+	if args.has("airport"):
+		for a in GameData.AIRPORTS:
+			Game._ensure_airport(a["id"])
+			if a["id"] == args["airport"]:
+				break
+		Game.travel_to(args["airport"])
+	if args.has("gates"):
+		Game.airports[Game.current_airport]["upgrades"]["gates"] = clampi(int(args["gates"]) - 1, 0, Game.upgrade_max("gates"))
+	if args.has("zones"):
+		for z in Game.zone_ids():
+			Game.airports[Game.current_airport]["zones"][z] = true
+	Game.changed.emit()
 	await get_tree().create_timer(float(args.get("wait", "6"))).timeout
 	_show(args.get("screen", "home"))
 	await get_tree().create_timer(0.5).timeout
@@ -220,11 +236,11 @@ func _build_home() -> Control:
 	overlay.add_child(boost_button)
 
 	# Boutons d'ouverture des zones commerciales verrouillées
-	for z in GameData.ZONE_ORDER:
+	for i in GameData.ZONE_TIERS.size():
 		var b := _button("", SAND.darkened(0.25), 18)
-		b.pressed.connect(func(): Game.buy_zone(z))
+		b.pressed.connect(func(): Game.buy_zone(Game.zone_ids()[i]))
 		airport_view.add_child(b)
-		zone_buttons[z] = b
+		zone_buttons.append(b)
 	airport_view.resized.connect(_place_zone_buttons, CONNECT_DEFERRED)
 
 	# Panneau d'améliorations
@@ -240,7 +256,7 @@ func _build_home() -> Control:
 	var tabs := HBoxContainer.new()
 	tabs.add_theme_constant_override("separation", 8)
 	pv.add_child(tabs)
-	for t in [["terminal", "Terminal"], ["avion", "Avion"], ["commerces", "Commerces"]]:
+	for t in [["terminal", "Terminal"], ["avion", "Avion"], ["bus", "Bus"], ["commerces", "Commerces"]]:
 		var b := _button(t[1], TEAL, 20)
 		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		b.toggle_mode = true
@@ -258,9 +274,10 @@ func _build_home() -> Control:
 
 
 func _place_zone_buttons() -> void:
-	for z in zone_buttons:
-		var r: Rect2 = airport_view.zone_rects.get(z, Rect2())
-		var b: Button = zone_buttons[z]
+	var ids := Game.zone_ids()
+	for i in zone_buttons.size():
+		var r: Rect2 = airport_view.zone_rects.get(ids[i], Rect2())
+		var b: Button = zone_buttons[i]
 		b.size = Vector2(minf(r.size.x - 16, 180), 40)
 		b.position = Vector2(r.get_center().x - b.size.x * 0.5, r.end.y - 50)
 
@@ -343,7 +360,10 @@ func _refresh_routes() -> void:
 	var id := map_view.selected_id
 	var d := GameData.airport_def(id)
 	route_title.text = String(d["name"]).to_upper()
-	route_info.text = "Revenus ×%s   •   +%d gemmes à l'ouverture" % [GameData.fmt(d["mult"]), d["gems"]]
+	var extras := "%d portes" % int(d["gates"])
+	if d["passport"]:
+		extras += "   •   vols internationaux"
+	route_info.text = "Revenus ×%s   •   +%d gemmes à l'ouverture\n%s" % [GameData.fmt(d["mult"]), d["gems"], extras]
 	if id == Game.current_airport:
 		route_button.text = "Vous êtes ici"
 		route_button.disabled = true
@@ -510,8 +530,10 @@ func _refresh() -> void:
 	else:
 		boost_button.text = "Boost ×2 (3 min)"
 		boost_button.disabled = false
-	for z in zone_buttons:
-		var b: Button = zone_buttons[z]
+	var ids := Game.zone_ids()
+	for i in zone_buttons.size():
+		var z: String = ids[i]
+		var b: Button = zone_buttons[i]
 		b.visible = not Game.zone_open(z)
 		b.text = "Ouvrir  " + GameData.fmt(Game.zone_cost(z))
 		b.disabled = Game.coins < Game.zone_cost(z)
@@ -522,7 +544,7 @@ func _refresh() -> void:
 		var lv: Label = card.find_child("Lv", true, false)
 		var eff: Label = card.find_child("Eff", true, false)
 		var b: Button = card.find_child("Buy", true, false)
-		lv.text = "Niv. %d / %d" % [Game.lv(k), GameData.UPGRADES[k]["max"]]
+		lv.text = "Niv. %d / %d" % [Game.lv(k), Game.upgrade_max(k)]
 		if Game.upgrade_maxed(k):
 			eff.text = "Maximum atteint"
 			b.text = "MAX"
