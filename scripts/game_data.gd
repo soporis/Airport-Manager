@@ -17,29 +17,30 @@ const AIRPORTS := [
 	{"id": "lyon", "name": "Lyon", "map": Vector2(0.42, 0.20), "open_cost": 0.0, "mult": 1.0, "cost_mult": 1.0, "gems": 0,
 		"gates": 2, "seat_bonus": 0, "plane_scale": 0.62, "passport": false, "mirror": false,
 		"zones": ["cafe", "boutique", "salon"], "floor": Color("f6f1e7"), "accent": Color("ff7a59")},
-	{"id": "lisbonne", "name": "Lisbonne", "map": Vector2(0.16, 0.40), "open_cost": 50000.0, "mult": 9.0, "cost_mult": 12.0, "gems": 15,
+	{"id": "lisbonne", "name": "Lisbonne", "map": Vector2(0.16, 0.40), "open_cost": 120000.0, "mult": 9.0, "cost_mult": 12.0, "gems": 15,
 		"gates": 2, "seat_bonus": 2, "plane_scale": 0.66, "passport": false, "mirror": true,
 		"zones": ["pastelaria", "librairie", "salon"], "floor": Color("eef4f8"), "accent": Color("2f7fd1")},
-	{"id": "marrakech", "name": "Marrakech", "map": Vector2(0.40, 0.60), "open_cost": 3.0e6, "mult": 80.0, "cost_mult": 140.0, "gems": 20,
+	{"id": "marrakech", "name": "Marrakech", "map": Vector2(0.40, 0.60), "open_cost": 1.0e7, "mult": 80.0, "cost_mult": 140.0, "gems": 20,
 		"gates": 3, "seat_bonus": 4, "plane_scale": 0.68, "passport": true, "mirror": false,
 		"zones": ["the", "souk", "salon"], "floor": Color("f7ebdc"), "accent": Color("c8553d")},
-	{"id": "montreal", "name": "Montréal", "map": Vector2(0.16, 0.84), "open_cost": 1.5e8, "mult": 700.0, "cost_mult": 1600.0, "gems": 25,
+	{"id": "montreal", "name": "Montréal", "map": Vector2(0.16, 0.84), "open_cost": 8.0e8, "mult": 700.0, "cost_mult": 1600.0, "gems": 25,
 		"gates": 3, "seat_bonus": 6, "plane_scale": 0.70, "passport": true, "mirror": true,
 		"zones": ["cafe", "jeux", "salon"], "floor": Color("f1f3f5"), "accent": Color("d64545")},
-	{"id": "seoul", "name": "Séoul", "map": Vector2(0.74, 0.74), "open_cost": 5.0e9, "mult": 6500.0, "cost_mult": 20000.0, "gems": 30,
+	{"id": "seoul", "name": "Séoul", "map": Vector2(0.74, 0.74), "open_cost": 4.0e10, "mult": 6500.0, "cost_mult": 20000.0, "gems": 30,
 		"gates": 3, "seat_bonus": 8, "plane_scale": 0.72, "passport": true, "mirror": false,
 		"zones": ["restauration", "duty_free", "spa"], "floor": Color("f2f0f7"), "accent": Color("6c5ce7")},
-	{"id": "sydney", "name": "Sydney", "map": Vector2(0.80, 0.34), "open_cost": 2.0e11, "mult": 60000.0, "cost_mult": 250000.0, "gems": 40,
+	{"id": "sydney", "name": "Sydney", "map": Vector2(0.80, 0.34), "open_cost": 2.5e12, "mult": 60000.0, "cost_mult": 250000.0, "gems": 40,
 		"gates": 3, "seat_bonus": 10, "plane_scale": 0.74, "passport": true, "mirror": true,
 		"zones": ["bar", "surf", "spa"], "floor": Color("f4f1e6"), "accent": Color("f29f05")},
 ]
 
 ## Améliorations par aéroport. tab: onglet du panneau d'améliorations.
 const UPGRADES := {
+	"shuttle": {"tab": "terminal", "name": "Navettes en plus", "base_cost": 30.0, "growth": 1.3, "max": 25},
 	"walk": {"tab": "terminal", "name": "Tapis roulants", "base_cost": 12.0, "growth": 1.17, "max": 40},
 	"desk_speed": {"tab": "terminal", "name": "Agents formés", "base_cost": 18.0, "growth": 1.19, "max": 40},
 	"desks": {"tab": "terminal", "name": "Postes en plus", "base_cost": 150.0, "growth": 3.4, "max": 5},
-	"ticket": {"tab": "avion", "name": "Tarifs premium", "base_cost": 25.0, "growth": 1.16, "max": 100},
+	"ticket": {"tab": "avion", "name": "Tarifs premium", "base_cost": 25.0, "growth": 1.19, "max": 100},
 	"seats": {"tab": "avion", "name": "Cabine agrandie", "base_cost": 60.0, "growth": 1.45, "max": 14},
 	"turnaround": {"tab": "avion", "name": "Rotation éclair", "base_cost": 35.0, "growth": 1.22, "max": 30},
 	## Le maximum réel dépend de l'aéroport (voir AIRPORTS.gates).
@@ -48,7 +49,7 @@ const UPGRADES := {
 	"shop_spend": {"tab": "commerces", "name": "Panier moyen", "base_cost": 110.0, "growth": 1.2, "max": 50},
 }
 
-const UPGRADE_ORDER := ["walk", "desk_speed", "desks", "ticket", "seats", "turnaround", "gates", "shop_chance", "shop_spend"]
+const UPGRADE_ORDER := ["shuttle", "walk", "desk_speed", "desks", "ticket", "seats", "turnaround", "gates", "shop_chance", "shop_spend"]
 
 ## Zones commerciales. Chaque aéroport en choisit 3 (AIRPORTS.zones) ; la place de la
 ## zone dans cette liste fixe son prix, ses dépenses et sa durée (ZONE_TIERS).
@@ -103,6 +104,10 @@ const EVENTS := {
 	"bagage": {"name": "Bagage oublié", "reward": 0.2, "gem_chance": 0.3, "gems": 2},
 }
 
+## Voyageurs amenés par minute et par porte au niveau 0 des navettes.
+const BASE_ARRIVALS := 75.0
+const CHECKIN_QUEUE_MAX := 18
+
 const HALL_SEATS := 24
 const MAX_PAX := 60
 
@@ -135,7 +140,7 @@ static func upgrade_value(key: String, lv: int) -> float:
 		"walk":
 			return 75.0 * (1.0 + 0.08 * lv)
 		"desk_speed":
-			return maxf(0.4, 2.4 * pow(0.95, lv))
+			return maxf(0.12, 2.4 * pow(0.93, lv))
 		"desks":
 			return float(lv)
 		"ticket":
@@ -150,6 +155,8 @@ static func upgrade_value(key: String, lv: int) -> float:
 			return pow(1.15, lv)
 		"gates":
 			return 1.0 + lv
+		"shuttle":
+			return BASE_ARRIVALS * (1.0 + 0.1 * lv)
 	return 0.0
 
 
@@ -188,6 +195,8 @@ static func upgrade_label(key: String, lv: int) -> String:
 			return "×%.2f → ×%.2f" % [now, nxt]
 		"gates":
 			return "%d → %d portes" % [roundi(now), roundi(nxt)]
+		"shuttle":
+			return "%d → %d voyageurs/min" % [roundi(now), roundi(nxt)]
 	return ""
 
 

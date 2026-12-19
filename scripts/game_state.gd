@@ -241,6 +241,15 @@ func gate_count() -> int:
 	return int(val("gates"))
 
 
+## Voyageurs amenés par minute : navettes × nombre de portes (plus de vols, plus de monde).
+func arrivals_per_min() -> float:
+	return val("shuttle") * gate_count()
+
+
+func max_pax_in_terminal() -> int:
+	return GameData.MAX_PAX + 20 * (gate_count() - 1) + 3 * lv("shuttle")
+
+
 func plane_seats() -> int:
 	return int(val("seats")) + int(airport_def()["seat_bonus"])
 

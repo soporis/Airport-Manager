@@ -28,6 +28,8 @@ func _process(_delta: float) -> bool:
 	var ok := true
 	for m in minutes:
 		var before: float = game.stats["earned"]
+		var pax_before: int = game.stats["pax"]
+		var seats_before: int = view.seats_flown
 		for i in 60 * 30:
 			view.step(dt)
 			game.time_offset += dt
@@ -39,14 +41,18 @@ func _process(_delta: float) -> bool:
 					if view.events[e]["t"] > 3.0:
 						view.claim_event(e)
 						break
-		print("min %2d | %-9s | coins %-8s | gagné/min %-8s | vols %d | pax %d | pax en terminal %d | portes %d | événements %d" % [
+		print("min %2d | %-9s | coins %-8s | gagné/min %-8s | vols %d | pax %d | pax en terminal %d | portes %d | événements %d | remplissage %d%%" % [
 			m + 1, game.current_airport, GameData.fmt(game.coins), GameData.fmt(game.stats["earned"] - before),
-			game.stats["flights"], game.stats["pax"], view.pax.size(), game.gate_count(), view.events_claimed])
+			game.stats["flights"], game.stats["pax"], view.pax.size(), game.gate_count(), view.events_claimed,
+			roundi(100.0 * (game.stats["pax"] - pax_before) / maxf(1, view.seats_flown - seats_before))])
 		if OS.get_environment("SIM_DEBUG") != "":
 			var counts := {}
 			for p in view.pax:
 				counts[p.state] = counts.get(p.state, 0) + 1
-			print("   etats ", counts, " size ", view.size, " plane ", view.plane_state, " onboard ", view.plane_onboard, " boarding ", view.plane_boarding)
+			var planes := []
+			for pl in view.planes:
+				planes.append([pl.state, pl.onboard, pl.boarding, pl.seats])
+			print("   etats ", counts, " avions [état, à bord, en route, sièges] ", planes)
 	if game.stats["flights"] < 10:
 		push_error("Trop peu de vols : %d" % game.stats["flights"])
 		ok = false

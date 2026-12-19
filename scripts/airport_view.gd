@@ -34,6 +34,10 @@ class Pax:
 	var seat: int = -1
 	var slot: int = -1
 	var plane: int = -1
+	var speed := 1.0           # chacun marche à son rythme
+	var jit := Vector2.ZERO    # petit décalage pour ne pas suivre tous la même ligne
+	var phase := 0.0           # balancement de la marche
+	var desk_x := 0.0          # poste où le passager est servi
 
 
 class Jet:
@@ -61,6 +65,8 @@ var planes: Array = []           # Jet, un par porte
 var plane_scale := 0.7
 var plane_dock_y := 0.0
 var corridor_y := 0.0
+var aisle_x := 0.0               # allée entre les commerces et le reste du terminal
+var mirror := false
 var entrance := Vector2()
 var bus_stop := Vector2()
 var terminal_rect := Rect2()
@@ -76,6 +82,7 @@ var texts: Array = []            # {pos, text, t, color}
 var events: Array = []           # {kind, pos, t, plane}
 var event_timer := 0.0
 var events_claimed := 0
+var seats_flown := 0             # sièges des avions partis (pour mesurer le remplissage)
 var _rng := RandomNumberGenerator.new()
 var _font: Font
 
@@ -120,7 +127,7 @@ func _layout() -> void:
 	floor_color = d["floor"]
 	accent = d["accent"]
 	plane_scale = float(d["plane_scale"])
-	var mirror: bool = d["mirror"]
+	mirror = d["mirror"]
 	apron_h = h * 0.25
 	road_y = h - h * 0.11
 	plane_dock_y = apron_h - 4.0 - 120.0 * plane_scale
@@ -133,6 +140,7 @@ func _layout() -> void:
 	var rx := t.position.x + 10 if mirror else t.position.x + left_w + 14
 	var zx := t.end.x - left_w if mirror else t.position.x + 10
 	hall_rect = Rect2(rx, top, rw, (t.end.y - top) * 0.30)
+	aisle_x = (zx - 7.0) if mirror else (rx - 7.0)
 	entrance = Vector2(rx + rw * (0.28 if mirror else 0.72), t.end.y - 2)
 	bus_stop = Vector2(entrance.x, road_y + (h - road_y) * 0.5)
 	# Zones commerciales : une colonne sur le côté.
@@ -249,24 +257,89 @@ func _queue_spot(st: Dictionary, i: int) -> Vector2:
 	return Vector2(x, o.y + row * 14.0)
 
 
+## Une file tient sur deux rangées au plus, pour ne pas déborder sur le poste du dessous.
+func _queue_cap(st: Dictionary) -> int:
+	return (9 if float(st["width"]) > 300.0 else 7) * 2
+
+
 func _refresh_queue(st: Dictionary) -> void:
 	var q: Array = st["queue"]
 	for i in q.size():
 		var p: Pax = q[i]
-		_go(p, _queue_spot(st, i))
+		var spot := _queue_spot(st, i)
+		if p.state == P.WALK_QUEUE and p.path.size() > 1:
+			p.path[p.path.size() - 1] = spot  # encore en chemin : on ne change que la destination
+		else:
+			_go(p, spot)
 
 
 # --- Simulation ------------------------------------------------------------
 
-## Déplacement en L (horizontal puis vertical) pour un rendu "couloir".
-func _go(p: Pax, target: Vector2, vertical_first := false) -> void:
-	p.path.clear()
-	if absf(p.pos.x - target.x) > 1.0 and absf(p.pos.y - target.y) > 1.0:
-		if vertical_first:
-			p.path.append(Vector2(p.pos.x, target.y))
-		else:
-			p.path.append(Vector2(target.x, p.pos.y))
-	p.path.append(target)
+## Trajet en ligne droite (petits déplacements : file d'attente, guichet).
+func _go(p: Pax, target: Vector2) -> void:
+	p.path = [target]
+
+
+## Trajet par une suite de points de passage, avec virages arrondis. Les points
+## intermédiaires sont légèrement décalés par passager pour éviter la file indienne parfaite.
+func _walk(p: Pax, pts: Array) -> void:
+	var raw: Array = [p.pos]
+	for i in pts.size():
+		var q: Vector2 = pts[i]
+		raw.append(q + p.jit if i < pts.size() - 1 else q)
+	p.path = _round_corners(raw)
+
+
+func _round_corners(raw: Array) -> Array:
+	var out: Array = []
+	for i in range(1, raw.size()):
+		var v: Vector2 = raw[i]
+		if i == raw.size() - 1:
+			out.append(v)
+			break
+		var a: Vector2 = raw[i - 1]
+		var b: Vector2 = raw[i + 1]
+		var ra := minf(12.0, v.distance_to(a) * 0.5)
+		var rb := minf(12.0, v.distance_to(b) * 0.5)
+		if ra < 1.0 or rb < 1.0:
+			out.append(v)
+			continue
+		var p0 := v + (a - v).normalized() * ra
+		var p2 := v + (b - v).normalized() * rb
+		for k in 4:
+			var t := k / 3.0
+			out.append(p0.lerp(v, t).lerp(v.lerp(p2, t), t))
+	return out
+
+
+## Point de sortie après un poste : entre deux guichets (enregistrement, passeports)
+## ou tout droit à travers le portique (sûreté), un peu au-dessus de la rangée.
+func _exit_point(key: String, p: Pax) -> Vector2:
+	var st: Dictionary = stations[key]
+	var o: Vector2 = st["origin"]
+	var x := p.desk_x
+	if key != "security":
+		var spacing := minf(float(st["width"]) / int(st["max"]), 100.0)
+		x += spacing * 0.5
+		x = minf(x, o.x + float(st["width"]) - 14.0)
+	return Vector2(x, o.y - 26.0)
+
+
+## Chemin vers un siège de la salle d'embarquement, par l'allée entre deux colonnes.
+func _hall_route(seat: Vector2) -> Array:
+	var gx := _seat_gap_x(seat)
+	return [Vector2(gx, hall_rect.end.y + 8.0), Vector2(gx, seat.y + 14.0), Vector2(seat.x, seat.y + 14.0), seat]
+
+
+func _seat_gap_x(seat: Vector2) -> float:
+	var step := (hall_rect.size.x - 52.0) / 7.0
+	return seat.x - step * 0.5 if seat.x + step > hall_rect.end.x - 20.0 else seat.x + step * 0.5
+
+
+## Porte d'une zone commerciale, du côté de l'allée.
+func _zone_door(z: String) -> Vector2:
+	var r: Rect2 = zone_rects[z]
+	return Vector2(r.position.x if mirror else r.end.x, r.get_center().y)
 
 
 func _process(delta: float) -> void:
@@ -280,14 +353,14 @@ func step(delta: float) -> void:
 	play_time += delta
 	var speed := Game.val("walk")
 	for p in pax:
-		_move(p, speed * delta)
+		_move(p, speed * p.speed * delta)
 	pax = pax.filter(func(p): return p.state != P.BOARDED)
 	_spawn(delta)
 	var svc := Game.val("desk_speed")
 	_update_station("checkin", svc, delta)
 	_update_station("security", svc * 0.9, delta)
 	if stations.has("passport"):
-		_update_station("passport", svc * 1.1, delta)
+		_update_station("passport", svc * 0.9, delta)
 	_update_shops(delta)
 	for i in planes.size():
 		_update_plane(i, delta)
@@ -307,9 +380,11 @@ func _move(p: Pax, dist: float) -> void:
 		if d <= dist:
 			p.pos = tgt
 			dist -= d
+			p.phase += d * 0.18
 			p.path.pop_front()
 		else:
 			p.pos += (tgt - p.pos) / d * dist
+			p.phase += dist * 0.18
 			dist = 0.0
 	if p.path.is_empty():
 		_arrived(p)
@@ -333,14 +408,16 @@ func _spawn(delta: float) -> void:
 	spawn_timer -= delta
 	if spawn_timer > 0.0:
 		return
-	var gates := Game.gate_count()
-	spawn_timer = 0.8 / gates
+	spawn_timer = 60.0 / Game.arrivals_per_min() * _rng.randf_range(0.7, 1.3)
 	var q: Array = stations["checkin"]["queue"]
-	if pax.size() >= GameData.MAX_PAX + 20 * (gates - 1) or q.size() >= 14:
+	if pax.size() >= Game.max_pax_in_terminal() or q.size() >= GameData.CHECKIN_QUEUE_MAX:
 		return
 	var p := Pax.new()
 	p.pos = bus_stop + Vector2(_rng.randf_range(-20, 20), -6)
 	p.color = PAX_COLORS[_rng.randi() % PAX_COLORS.size()]
+	p.speed = _rng.randf_range(0.88, 1.12)
+	p.jit = Vector2(_rng.randf_range(-5, 5), _rng.randf_range(-4, 4))
+	p.phase = _rng.randf() * TAU
 	pax.append(p)
 	_enqueue(p, "checkin")
 
@@ -350,7 +427,7 @@ func _enqueue(p: Pax, key: String) -> void:
 	var q: Array = st["queue"]
 	q.append(p)
 	p.state = P.WALK_QUEUE
-	_go(p, _queue_spot(st, q.size() - 1), true)
+	_walk(p, [Vector2(entrance.x, entrance.y - 10.0), _queue_spot(st, q.size() - 1)])
 
 
 func _update_station(key: String, service: float, delta: float) -> void:
@@ -366,7 +443,8 @@ func _update_station(key: String, service: float, delta: float) -> void:
 				busy[i] = n
 				n.state = P.TO_DESK
 				n.timer = service
-				_go(n, desks[i] + Vector2(0, 16), true)
+				n.desk_x = desks[i].x
+				_go(n, desks[i] + Vector2(0, 16))
 				_refresh_queue(st)
 		else:
 			var sp: Pax = p
@@ -381,8 +459,23 @@ func _update_station(key: String, service: float, delta: float) -> void:
 ## Envoie le passager à l'étape suivante. Renvoie false si l'étape suivante est pleine.
 func _leave_station(key: String, p: Pax) -> bool:
 	var idx := chain.find(key)
+	var out := _exit_point(key, p)
 	if idx >= 0 and idx < chain.size() - 1:
-		_enqueue(p, chain[idx + 1])
+		var nxt: String = chain[idx + 1]
+		var st: Dictionary = stations[nxt]
+		var q: Array = st["queue"]
+		if q.size() >= _queue_cap(st):
+			return false  # file suivante pleine : le passager attend au guichet
+		q.append(p)
+		p.state = P.WALK_QUEUE
+		var spot := _queue_spot(st, q.size() - 1)
+		var pts: Array = [out]
+		if nxt == "passport":
+			# Contourne la rangée par l'allée entre la sûreté et les passeports.
+			var mid: float = st["origin"].x + (float(st["width"]) if mirror else 0.0)
+			pts += [Vector2(mid, out.y), Vector2(mid, spot.y)]
+		pts.append(spot)
+		_walk(p, pts)
 		return true
 	# Après le dernier contrôle : passage éventuel par un commerce, puis la salle d'embarquement.
 	var zones := Game.open_zones()
@@ -396,19 +489,26 @@ func _leave_station(key: String, p: Pax) -> bool:
 			p.slot = free
 			p.state = P.TO_SHOP
 			var r: Rect2 = zone_rects[z]
-			_go(p, r.position + Vector2(r.size.x * (0.25 + 0.5 * (free % 2)), r.size.y * (0.45 + 0.3 * int(free / 2))))
+			var door := _zone_door(z)
+			var spot := r.position + Vector2(r.size.x * (0.25 + 0.5 * (free % 2)), r.size.y * (0.45 + 0.3 * int(free / 2)))
+			_walk(p, [out, Vector2(aisle_x, out.y), Vector2(aisle_x, door.y), door, spot])
 			return true
-	return _to_seat(p)
+	return _to_seat(p, [out])
 
 
-func _to_seat(p: Pax) -> bool:
-	var s := hall_occupant.find(null)
-	if s < 0:
+## Envoie le passager vers un siège libre (au hasard), en passant par before.
+func _to_seat(p: Pax, before: Array = []) -> bool:
+	var free: Array = []
+	for i in hall_occupant.size():
+		if hall_occupant[i] == null:
+			free.append(i)
+	if free.is_empty():
 		return false
+	var s: int = free[_rng.randi() % free.size()]
 	hall_occupant[s] = p
 	p.seat = s
 	p.state = P.TO_SEAT
-	_go(p, hall_seats[s], true)
+	_walk(p, before + _hall_route(hall_seats[s]))
 	return true
 
 
@@ -423,7 +523,8 @@ func _update_shops(delta: float) -> void:
 			if sp.state != P.SHOPPING:
 				continue
 			sp.timer -= delta
-			if sp.timer <= 0.0 and _to_seat(sp):
+			var door := _zone_door(z)
+			if sp.timer <= 0.0 and _to_seat(sp, [door, Vector2(aisle_x, door.y), Vector2(aisle_x, hall_rect.end.y + 8.0)]):
 				slots[i] = null
 				var gain := Game.shop_price(z)
 				Game.earn(gain)
@@ -463,8 +564,9 @@ func _update_plane(i: int, delta: float) -> void:
 					p.state = P.TO_PLANE
 					p.plane = i
 					var door := _door(i)
-					p.path = [Vector2(p.pos.x, corridor_y), Vector2(gate_x[i], corridor_y), door,
-						Vector2(plane_x[i] + 8.0 * plane_scale, door.y)]
+					var gx := _seat_gap_x(p.pos)
+					_walk(p, [Vector2(p.pos.x, p.pos.y - 14.0), Vector2(gx, p.pos.y - 14.0), Vector2(gx, corridor_y),
+						Vector2(gate_x[i], corridor_y), door, Vector2(plane_x[i] + 8.0 * plane_scale, door.y)])
 					pl.boarding += 1
 					pl.board_timer = 0.18
 			var full := pl.onboard >= pl.seats
@@ -496,6 +598,7 @@ func _depart(i: int) -> void:
 	Game.earn(gain)
 	Game.stats["pax"] = int(Game.stats["pax"]) + pl.onboard
 	Game.stats["flights"] = int(Game.stats["flights"]) + 1
+	seats_flown += pl.seats
 	var at := Vector2(plane_x[i], plane_dock_y)
 	_text(at, "+" + GameData.fmt(gain), C_SAND)
 	if _rng.randf() < GameData.GEM_CHANCE_PER_FLIGHT:
@@ -801,9 +904,11 @@ func _draw_plane(i: int) -> void:
 
 
 func _draw_pax(p: Pax) -> void:
+	# Petit rebond quand le passager marche.
+	var bob := Vector2(0, -absf(sin(p.phase)) * 2.0) if not p.path.is_empty() else Vector2.ZERO
 	draw_circle(p.pos + Vector2(0, 2), 7, Color(0, 0, 0, 0.18))
-	draw_circle(p.pos, 7, p.color)
-	draw_circle(p.pos + Vector2(0, -2), 3, Color(1, 1, 1, 0.75))
+	draw_circle(p.pos + bob, 7, p.color)
+	draw_circle(p.pos + bob + Vector2(0, -2), 3, Color(1, 1, 1, 0.75))
 
 
 ## Bulle à toucher : anneau qui pulse, cercle du temps restant et légende.

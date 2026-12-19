@@ -6,9 +6,9 @@ Prototype 0.1 réalisé avec **Godot 4.8** (GDScript). Tous les graphismes sont 
 
 ## Ce qui marche déjà
 
-- **Simulation des passagers** : file d'attente, postes d'enregistrement et de sûreté, salle d'embarquement de 24 sièges, embarquement et rotation des avions.
+- **Simulation des passagers** : file d'attente, postes d'enregistrement et de sûreté, salle d'embarquement de 24 sièges, embarquement et rotation des avions. Les passagers suivent les allées (entre les guichets, par les portiques, entre les rangées de sièges), avec des virages arrondis et chacun son rythme de marche. Une file pleine fait attendre le passager au guichet précédent, donc le terminal ne déborde pas.
 - **Améliorations par aéroport** en 3 onglets :
-  - Terminal : vitesse de marche, rapidité des agents, postes supplémentaires.
+  - Terminal : navettes (voyageurs par minute), vitesse de marche, rapidité des agents, postes supplémentaires.
   - Avion : prix du billet, nombre de sièges, durée de rotation.
   - Commerces : chance qu'un passager s'arrête en boutique, montant du panier moyen.
 - **Plusieurs portes et plusieurs avions** : l'amélioration « Nouvelle porte » (onglet Avion) ajoute une porte et un avion, jusqu'à 2 portes à Lyon et Lisbonne et 3 ailleurs. Plus il y a de portes, plus la navette amène de passagers. Les avions des lignes lointaines sont plus grands et ont plus de sièges.
