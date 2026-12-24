@@ -1,17 +1,22 @@
 # Escale Idle
 
-Jeu mobile Android de gestion d'aéroport en mode « idle ». Les passagers descendent de la navette, passent l'enregistrement puis la sûreté, s'arrêtent parfois au café, à la boutique ou au salon VIP, puis attendent en salle d'embarquement avant de monter dans l'avion. Chaque décollage rapporte des pièces, qu'on réinvestit pour accélérer le terminal, agrandir les avions et ouvrir de nouvelles lignes.
+Jeu mobile Android de gestion d'aéroport en mode « idle ». Les passagers descendent du bus, passent l'enregistrement puis la sûreté, s'arrêtent parfois au café, à la boutique ou au salon VIP, puis attendent en salle d'embarquement avant de monter dans l'avion. Chaque décollage rapporte des pièces, qu'on réinvestit pour accélérer le terminal, agrandir les avions et ouvrir de nouvelles lignes.
 
 Prototype 0.1 réalisé avec **Godot 4.8** (GDScript). Tous les graphismes sont dessinés en code : il n'y a encore aucun fichier d'image.
 
 ## Ce qui marche déjà
 
-- **Simulation des passagers** : file d'attente, postes d'enregistrement et de sûreté, salle d'embarquement de 24 sièges, embarquement et rotation des avions.
+- **Simulation des passagers** : file d'attente, postes d'enregistrement et de sûreté, salle d'embarquement de 24 sièges, embarquement et rotation des avions. Les passagers suivent les allées (entre les guichets, par les portiques, entre les rangées de sièges), avec des virages arrondis et chacun son rythme de marche. Une file pleine fait attendre le passager au guichet précédent, donc le terminal ne déborde pas.
 - **Améliorations par aéroport** en 3 onglets :
   - Terminal : vitesse de marche, rapidité des agents, postes supplémentaires.
-  - Avion : prix du billet, nombre de sièges, durée de rotation.
+  - Avion : prix du billet, nombre de sièges, durée de rotation, nouvelles portes.
+  - Bus : descente rapide (voyageurs par minute), quais d'arrivée et quais de départ (1 à 4 places chacun).
   - Commerces : chance qu'un passager s'arrête en boutique, montant du panier moyen.
-- **Zones commerciales à débloquer** : Café, Boutique, Salon VIP.
+- **Bus et circulation** : devant le terminal, les bus se garent en marche avant, nez vers l'aéroport. Les bus jaunes (« Départs ») amènent 100 voyageurs chacun puis repartent en marche arrière ; un nouveau bus arrive ensuite. Les bus bleus (« Arrivées ») attendent les voyageurs qui descendent des avions et partent quand ils sont pleins (100 places). Tous les bus partagent une seule voie : quand trop de bus arrivent ou repartent en même temps, ça bouchonne, et les bus en attente s'affichent à gauche (« +3 bus »).
+- **Voyageurs à l'arrivée** : quand un avion se gare, ses voyageurs descendent d'abord (avec une petite valise), passent parfois par un commerce, puis sortent par la porte « Arrivées » et attendent un bus bleu sur le trottoir. Si le trottoir est bondé (30 personnes), les avions arrêtent de débarquer, donc d'embarquer : il faut assez de quais de départ.
+- **Plusieurs portes et plusieurs avions** : l'amélioration « Nouvelle porte » (onglet Avion) ajoute une porte et un avion, jusqu'à 2 portes à Lyon et Lisbonne et 3 ailleurs. Les avions des lignes lointaines sont plus grands et ont plus de sièges.
+- **Un plan par aéroport** : couleurs propres, plan inversé une fois sur deux, et 3 zones commerciales différentes dans chaque aéroport (Salon de thé et Artisanat à Marrakech, Aire de jeux à Montréal, Duty free et Spa à Séoul…). Les vols internationaux (Marrakech et au-delà) ajoutent un contrôle des passeports après la sûreté.
+- **Événements à toucher** : de temps en temps, une bulle apparaît dans le terminal pendant 12 secondes. Passager VIP et Bagage oublié rapportent des pièces (ou parfois 2 gemmes pour le bagage). Un Retard bloque le départ d'un avion jusqu'à ce qu'on le règle.
 - **Carte des lignes** : 6 aéroports (Lyon, Lisbonne, Marrakech, Montréal, Séoul, Sydney). Chaque aéroport a son propre multiplicateur de revenus et rapporte des gemmes à l'ouverture. Les aéroports qu'on quitte continuent de produire en arrière-plan.
 - **Équipage** : bonus globaux achetés avec des gemmes.
 - **Revenus/min**, boost ×2 pendant 3 minutes (emplacement prévu pour une pub récompensée), coffre de gemmes toutes les 4 h.
@@ -41,7 +46,10 @@ Pour faire une capture d'écran :
 
 ```bash
 godot --resolution 720x1280 -- --screenshot=home.png --screen=home --wait=20
+# Options : --airport=marrakech --gates=3 --zones (ouvre les zones), --coins=5000
 ```
+
+Le mode capture ne modifie pas la sauvegarde.
 
 ## Organisation du code
 
@@ -57,5 +65,4 @@ godot --resolution 720x1280 -- --screenshot=home.png --screen=home --wait=20
 
 - Remplacer le dessin en code par de vrais sprites, et ajouter sons et musique.
 - Brancher les publicités récompensées (boost ×2, gains hors ligne doublés) et les achats intégrés de gemmes.
-- Varier les plans de terminal selon l'aéroport, ajouter plusieurs portes et plusieurs avions.
 - Ajouter un tutoriel, des objectifs et des succès.

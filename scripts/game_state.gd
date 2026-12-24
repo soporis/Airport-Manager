@@ -69,7 +69,7 @@ func _ensure_airport(id: String) -> void:
 		for k in GameData.UPGRADES:
 			ups[k] = 0
 		var zones := {}
-		for z in GameData.ZONES:
+		for z in GameData.airport_zones(id):
 			zones[z] = false
 		airports[id] = {"upgrades": ups, "zones": zones}
 
@@ -130,8 +130,15 @@ func upgrade_cost(key: String) -> float:
 	return u["base_cost"] * pow(u["growth"], lv(key)) * airport_def()["cost_mult"]
 
 
+## Niveau maximal d'une amélioration dans l'aéroport actuel.
+func upgrade_max(key: String) -> int:
+	if key == "gates":
+		return int(airport_def()["gates"]) - 1
+	return int(GameData.UPGRADES[key]["max"])
+
+
 func upgrade_maxed(key: String) -> bool:
-	return lv(key) >= int(GameData.UPGRADES[key]["max"])
+	return lv(key) >= upgrade_max(key)
 
 
 func buy_upgrade(key: String) -> bool:
@@ -147,7 +154,7 @@ func zone_open(z: String) -> bool:
 
 
 func zone_cost(z: String) -> float:
-	return GameData.ZONES[z]["cost"] * airport_def()["cost_mult"]
+	return GameData.zone_tier(current_airport, z)["cost"] * airport_def()["cost_mult"]
 
 
 func buy_zone(z: String) -> bool:
@@ -158,9 +165,18 @@ func buy_zone(z: String) -> bool:
 	return true
 
 
+## Les 3 zones commerciales de l'aéroport actuel, dans l'ordre.
+func zone_ids() -> Array:
+	return GameData.airport_zones(current_airport)
+
+
+func zone_time(z: String) -> float:
+	return GameData.zone_tier(current_airport, z)["time"]
+
+
 func open_zones() -> Array:
 	var out := []
-	for z in GameData.ZONE_ORDER:
+	for z in zone_ids():
 		if zone_open(z):
 			out.append(z)
 	return out
@@ -213,12 +229,41 @@ func ticket_price() -> float:
 
 
 func shop_price(z: String) -> float:
-	return GameData.ZONES[z]["spend"] * val("shop_spend") * airport_def()["mult"] \
+	return GameData.zone_tier(current_airport, z)["spend"] * val("shop_spend") * airport_def()["mult"] \
 		* (1.0 + 0.2 * crew_lv("host")) * boost_mult()
 
 
 func turnaround_time() -> float:
 	return val("turnaround") * pow(0.9, crew_lv("ramp"))
+
+
+func gate_count() -> int:
+	return int(val("gates"))
+
+
+## Places de bus pour les arrivées ("arr") ou les départs ("dep").
+func bay_count(kind: String) -> int:
+	return int(val(kind + "_bays"))
+
+
+## Voyageurs amenés par minute quand tous les bus d'arrivée sont garés.
+func arrivals_per_min() -> float:
+	return val("shuttle") * bay_count("arr")
+
+
+func max_pax_in_terminal() -> int:
+	return GameData.MAX_PAX + 20 * (gate_count() - 1) + 3 * lv("shuttle")
+
+
+func plane_seats() -> int:
+	return int(val("seats")) + int(airport_def()["seat_bonus"])
+
+
+## Récompense en pièces d'un événement touché : une part des revenus d'une minute,
+## avec un minimum d'un avion plein pour que ce soit utile dès le début.
+func event_coins(kind: String) -> float:
+	var base := maxf(income_per_min, ticket_price() * plane_seats())
+	return base * float(GameData.EVENTS[kind]["reward"])
 
 
 # --- Monnaie ---------------------------------------------------------------
@@ -315,7 +360,7 @@ func from_dict(d: Dictionary) -> void:
 		airports[id]["ipm"] = float(a[id].get("ipm", 0.0))
 		var zones: Dictionary = a[id].get("zones", {})
 		for z in zones:
-			if GameData.ZONES.has(z):
+			if airports[id]["zones"].has(z):
 				airports[id]["zones"][z] = bool(zones[z])
 	_ensure_airport("lyon")
 	current_airport = str(d.get("current", "lyon"))
