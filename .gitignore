@@ -1,8 +1,10 @@
 .godot/
 *.import
+!assets/**/*.import
 /android/
 /build/
 *.apk
 *.aab
 *.keystore
 export_credentials.cfg
+node_modules/

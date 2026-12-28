@@ -1,17 +1,21 @@
 extends Control
 ## Interface principale, construite en code : barre du haut, 4 écrans, navigation du bas.
 
-const BG := Color("eef3f6")
+const BG := Color("e9eff4")
 const INK := Color("2d3a4a")
-const MUTED := Color("7d8896")
+const MUTED := Color("76839a")
 const TEAL := Color("1fb5a8")
 const CORAL := Color("ff7a59")
-const SAND := Color("ffd27d")
+const SAND := Color("d99a2b")
+const CARD := Color("f4f7fa")
+const ORANGE := Color("f59b42")
 const GEM := Color("9b6cff")
 
 var coin_label: Label
 var gem_label: Label
 var airport_label: Label
+var airport_panel: PanelContainer
+var income_icon: TextureRect
 var income_label: Label
 var income_title: Label
 var ledger_labels: Dictionary = {}  # catégorie -> [Label minute, Label total]
@@ -39,12 +43,13 @@ var route_title: Label
 var route_info: Label
 var route_button: Button
 var crew_box: VBoxContainer
-var stats_label: Label
+var stats_values: Array = []
 var chest_button: Button
 var _refresh_timer := 0.0
 
 
 func _ready() -> void:
+	texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
 	theme = _make_theme()
 	var bg := ColorRect.new()
 	bg.color = BG
@@ -105,6 +110,9 @@ func _maybe_screenshot() -> void:
 		for z in Game.zone_ids():
 			Game.airports[Game.current_airport]["zones"][z] = true
 	Game.changed.emit()
+	# Pendant l'attente on ne dessine rien et le temps passe 4 fois plus vite.
+	RenderingServer.render_loop_enabled = false
+	Engine.time_scale = 4.0
 	await get_tree().create_timer(float(args.get("wait", "6"))).timeout
 	_show(args.get("screen", "home"))
 	# --autobuild : plan libre, pose quelques éléments de plus.
@@ -119,7 +127,10 @@ func _maybe_screenshot() -> void:
 		_set_tab("plan")
 		(airport_view as BuildView).start_place(args["place"])
 	await get_tree().create_timer(0.5).timeout
-	await RenderingServer.frame_post_draw
+	Engine.time_scale = 1.0
+	RenderingServer.render_loop_enabled = true
+	for i in 5:
+		await RenderingServer.frame_post_draw
 	get_viewport().get_texture().get_image().save_png(args["screenshot"])
 	get_tree().quit()
 
@@ -145,25 +156,138 @@ func _sb(c: Color, radius := 16, pad := 10) -> StyleBoxFlat:
 	return sb
 
 
+## Style en relief : tranche plus foncée en bas, qui s'écrase quand on appuie.
+func _relief(c: Color, radius := 15, pad := 10, pressed := false) -> StyleBoxFlat:
+	var sb := _sb(c, radius, pad)
+	sb.border_width_bottom = 2 if pressed else 5
+	sb.border_color = c.darkened(0.26)
+	sb.content_margin_bottom = pad * 0.6 + (0 if pressed else 4)
+	sb.content_margin_top = pad * 0.6 + (4 if pressed else 0)
+	if pressed:
+		sb.expand_margin_top = -3
+	return sb
+
+
+func _style_button(b: Control, c: Color) -> void:
+	b.add_theme_stylebox_override("normal", _relief(c))
+	b.add_theme_stylebox_override("hover", _relief(c.lightened(0.06)))
+	b.add_theme_stylebox_override("pressed", _relief(c.darkened(0.08), 15, 10, true))
+
+
 func _make_theme() -> Theme:
 	var t := Theme.new()
+	t.default_font = Art.font()
 	t.default_font_size = 22
 	t.set_color("font_color", "Label", INK)
-	t.set_stylebox("normal", "Button", _sb(TEAL))
-	t.set_stylebox("hover", "Button", _sb(TEAL.lightened(0.1)))
-	t.set_stylebox("pressed", "Button", _sb(TEAL.darkened(0.15)))
-	t.set_stylebox("disabled", "Button", _sb(Color("c4ccd6")))
+	t.set_stylebox("normal", "Button", _relief(TEAL))
+	t.set_stylebox("hover", "Button", _relief(TEAL.lightened(0.06)))
+	t.set_stylebox("pressed", "Button", _relief(TEAL.darkened(0.08), 15, 10, true))
+	t.set_stylebox("disabled", "Button", _relief(Color("ccd4de")))
 	t.set_stylebox("focus", "Button", StyleBoxEmpty.new())
+	t.set_constant("icon_max_width", "Button", 26)
+	t.set_constant("h_separation", "Button", 7)
 	for s in ["font_color", "font_hover_color", "font_pressed_color", "font_focus_color"]:
 		t.set_color(s, "Button", Color.WHITE)
-	t.set_color("font_disabled_color", "Button", Color("f4f6f8"))
-	t.set_stylebox("panel", "PanelContainer", _sb(Color.WHITE, 22, 14))
+	t.set_color("font_disabled_color", "Button", Color("66738a"))
+	t.set_color("icon_disabled_color", "Button", Color(1, 1, 1, 0.6))
+	t.set_stylebox("panel", "PanelContainer", _card_sb(Color.WHITE, 22, 14))
+	# Fenêtres (bon retour, confirmation)
+	t.set_stylebox("panel", "AcceptDialog", _sb(Color.WHITE, 0, 22))
+	var frame := _sb(TEAL, 20, 0)
+	frame.set_expand_margin_all(8)
+	frame.expand_margin_top = 46
+	frame.shadow_color = Color(0.1, 0.16, 0.25, 0.3)
+	frame.shadow_size = 14
+	t.set_stylebox("embedded_border", "Window", frame)
+	t.set_stylebox("embedded_unfocused_border", "Window", frame)
+	t.set_constant("title_height", "Window", 42)
+	t.set_font_size("title_font_size", "Window", 22)
+	t.set_font("title_font", "Window", Art.font())
+	t.set_color("title_color", "Window", Color.WHITE)
+	t.set_icon("close", "Window", ImageTexture.new())
+	t.set_icon("close_pressed", "Window", ImageTexture.new())
 	return t
+
+
+## Carte blanche avec une fine tranche en bas.
+func _card_sb(c: Color, radius: int, pad: int) -> StyleBoxFlat:
+	var sb := _sb(c, radius, pad)
+	sb.shadow_color = Color("c3d0dc")
+	sb.shadow_size = 1
+	sb.shadow_offset = Vector2(0, 4)
+	return sb
+
+
+func _icon(name_: String, size_: float, mod := Color.WHITE) -> TextureRect:
+	var t := TextureRect.new()
+	t.texture = Art.icon(name_)
+	t.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	t.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	t.custom_minimum_size = Vector2(size_, size_)
+	t.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	t.modulate = mod
+	t.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	return t
+
+
+## Pastille colorée avec une icône blanche.
+func _badge(name_: String, c: Color, size_ := 44.0) -> PanelContainer:
+	var p := PanelContainer.new()
+	var sb := _relief(c, 12, 0)
+	sb.border_width_bottom = 4
+	sb.content_margin_bottom = 4
+	p.add_theme_stylebox_override("panel", sb)
+	p.custom_minimum_size = Vector2(size_, size_)
+	p.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
+	p.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var i := _icon(name_, size_ * 0.66)
+	i.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	p.add_child(i)
+	return p
+
+
+## En-tête d'une carte : pastille, titre (2 lignes au plus) et niveau.
+func _card_head(icon_name: String, title: String, color: Color) -> HBoxContainer:
+	var h := HBoxContainer.new()
+	h.add_theme_constant_override("separation", 9)
+	h.add_child(_badge(icon_name, color))
+	var v := VBoxContainer.new()
+	v.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	v.add_theme_constant_override("separation", 0)
+	var tl := _label(title, 17)
+	tl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	tl.add_theme_constant_override("line_spacing", -5)
+	v.add_child(tl)
+	var lvl := _label("", 15, MUTED)
+	lvl.name = "Lv"
+	v.add_child(lvl)
+	h.add_child(v)
+	return h
+
+
+## Icône collée au texte d'un bouton (l'icône standard reste au bord du bouton).
+func _inline_icon(b: Button, name_: String, size_: float) -> void:
+	for st in ["normal", "hover", "pressed", "disabled"]:
+		var sb: StyleBox = (b.get_theme_stylebox(st) if b.has_theme_stylebox_override(st) else theme.get_stylebox(st, "Button")).duplicate()
+		sb.content_margin_left += size_ + 7.0
+		b.add_theme_stylebox_override(st, sb)
+	b.draw.connect(func():
+		var tw := b.get_theme_font("font").get_string_size(b.text, HORIZONTAL_ALIGNMENT_LEFT, -1, b.get_theme_font_size("font_size")).x
+		var x := (b.size.x - size_ - 7.0 - tw) * 0.5
+		var y := (b.size.y - 4.0 - size_) * 0.5 + (2.0 if b.button_pressed or b.is_pressed() else 0.0)
+		b.draw_texture_rect(Art.icon(name_), Rect2(x, y, size_, size_), false, Color(1, 1, 1, 0.55 if b.disabled else 1.0)))
+
+
+func _spacer() -> Control:
+	var c := Control.new()
+	c.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	c.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	return c
 
 
 func _panel(c: Color = Color.WHITE, radius := 22) -> PanelContainer:
 	var p := PanelContainer.new()
-	p.add_theme_stylebox_override("panel", _sb(c, radius, 14))
+	p.add_theme_stylebox_override("panel", _card_sb(c, radius, 14))
 	return p
 
 
@@ -181,9 +305,7 @@ func _button(text: String, color := TEAL, size := 22) -> Button:
 	b.text = text
 	b.add_theme_font_size_override("font_size", size)
 	if color != TEAL:
-		b.add_theme_stylebox_override("normal", _sb(color))
-		b.add_theme_stylebox_override("hover", _sb(color.lightened(0.1)))
-		b.add_theme_stylebox_override("pressed", _sb(color.darkened(0.15)))
+		_style_button(b, color)
 	return b
 
 
@@ -199,30 +321,28 @@ func _build_top_bar() -> Control:
 	m.add_child(h)
 	var coin_p := _panel(Color.WHITE, 20)
 	coin_label = _label("0", 26)
-	coin_p.add_child(_with_icon(coin_label, SAND))
+	coin_p.add_child(_with_icon(coin_label, "ic_piece"))
 	h.add_child(coin_p)
 	var gem_p := _panel(Color.WHITE, 20)
 	gem_label = _label("0", 26)
-	gem_p.add_child(_with_icon(gem_label, GEM))
+	gem_p.add_child(_with_icon(gem_label, "ic_gemme"))
 	h.add_child(gem_p)
 	var spacer := Control.new()
 	spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	h.add_child(spacer)
-	var ap := _panel(INK, 20)
-	airport_label = _label("LYON", 24, Color.WHITE)
-	ap.add_child(airport_label)
+	airport_panel = _panel(INK, 20)
+	var ap := airport_panel
+	airport_label = _label("Lyon", 25, Color.WHITE)
+	ap.add_child(_with_icon(airport_label, "ic_lignes", 26))
 	h.add_child(ap)
 	return m
 
 
-func _with_icon(l: Label, c: Color) -> Control:
+func _with_icon(l: Label, icon_name: String, size_ := 30.0) -> HBoxContainer:
 	var h := HBoxContainer.new()
-	h.add_theme_constant_override("separation", 8)
-	var dot := Panel.new()
-	dot.custom_minimum_size = Vector2(24, 24)
-	dot.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	dot.add_theme_stylebox_override("panel", _sb(c, 12, 0))
-	h.add_child(dot)
+	h.add_theme_constant_override("separation", 7)
+	h.alignment = BoxContainer.ALIGNMENT_CENTER
+	h.add_child(_icon(icon_name, size_))
 	h.add_child(l)
 	return h
 
@@ -241,24 +361,27 @@ func _build_home() -> Control:
 	overlay.position = Vector2(-230, 10)
 	overlay.custom_minimum_size = Vector2(216, 0)
 	overlay.add_theme_constant_override("separation", 6)
-	var ip := _panel(Color(1, 1, 1, 0.92), 16)
+	var ip := _panel(Color.WHITE, 18)
 	var iv := VBoxContainer.new()
 	iv.add_theme_constant_override("separation", 0)
-	income_title = _label("REVENUS / MIN", 15, MUTED, HORIZONTAL_ALIGNMENT_CENTER)
+	income_title = _label("Revenus / min", 16, MUTED, HORIZONTAL_ALIGNMENT_CENTER)
 	iv.add_child(income_title)
 	income_label = _label("0", 28, INK, HORIZONTAL_ALIGNMENT_CENTER)
-	iv.add_child(income_label)
+	var ih := _with_icon(income_label, "ic_piece", 28)
+	iv.add_child(ih)
 	passive_label = _label("", 14, MUTED, HORIZONTAL_ALIGNMENT_CENTER)
 	iv.add_child(passive_label)
 	ip.add_child(iv)
 	overlay.add_child(ip)
 	boost_button = _button("Boost ×2", CORAL, 20)
+	_inline_icon(boost_button, "ic_eclair", 22)
 	boost_button.pressed.connect(func(): Game.activate_boost())
 	overlay.add_child(boost_button)
 
 	# Boutons d'ouverture des zones commerciales verrouillées
 	for i in GameData.ZONE_TIERS.size():
-		var b := _button("", SAND.darkened(0.25), 18)
+		var b := _button("", SAND, 18)
+		_inline_icon(b, "ic_piece", 22)
 		b.pressed.connect(func(): Game.buy_zone(Game.zone_ids()[i]))
 		zone_buttons.append(b)
 	_ensure_view()
@@ -273,11 +396,23 @@ func _build_home() -> Control:
 	var pv := VBoxContainer.new()
 	pv.add_theme_constant_override("separation", 10)
 	panel.add_child(pv)
+	var tab_bg := PanelContainer.new()
+	tab_bg.add_theme_stylebox_override("panel", _tab_sb(Color("e4ebf2"), 14, 4))
+	pv.add_child(tab_bg)
 	var tabs := HBoxContainer.new()
-	tabs.add_theme_constant_override("separation", 8)
-	pv.add_child(tabs)
+	tabs.add_theme_constant_override("separation", 2)
+	tab_bg.add_child(tabs)
 	for t in [["plan", "Plan"], ["comptes", "Comptes"], ["terminal", "Terminal"], ["avion", "Avion"], ["bus", "Bus"], ["commerces", "Commerces"]]:
 		var b := _button(t[1], TEAL, 17)
+		b.custom_minimum_size = Vector2(0, 38)
+		for st in ["normal", "hover"]:
+			b.add_theme_stylebox_override(st, _tab_sb(Color.TRANSPARENT, 11, 4))
+		for st in ["pressed", "hover_pressed"]:
+			b.add_theme_stylebox_override(st, _tab_sb(Color.WHITE, 11, 4))
+		for fc in ["font_color", "font_hover_color", "font_focus_color"]:
+			b.add_theme_color_override(fc, MUTED)
+		for fc in ["font_pressed_color", "font_hover_pressed_color"]:
+			b.add_theme_color_override(fc, TEAL.darkened(0.28))
 		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		b.toggle_mode = true
 		b.pressed.connect(func(): _set_tab(t[0]))
@@ -285,12 +420,17 @@ func _build_home() -> Control:
 		tab_buttons[t[0]] = b
 	cards_box = HBoxContainer.new()
 	# Hauteur fixe pour tous les onglets : la vue du terminal ne change pas de taille.
-	cards_box.custom_minimum_size = Vector2(0, 204)
-	cards_box.add_theme_constant_override("separation", 10)
-	pv.add_child(cards_box)
+	# Sans changement de page, les cartes prennent toute la hauteur.
+	var lower := VBoxContainer.new()
+	lower.custom_minimum_size = Vector2(0, 236)
+	lower.add_theme_constant_override("separation", 10)
+	pv.add_child(lower)
+	cards_box.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	cards_box.add_theme_constant_override("separation", 9)
+	lower.add_child(cards_box)
 	page_row = HBoxContainer.new()
 	page_row.add_theme_constant_override("separation", 10)
-	pv.add_child(page_row)
+	lower.add_child(page_row)
 	page_prev = _button("‹  Précédent", Color("8a96a6"), 19)
 	page_prev.custom_minimum_size = Vector2(190, 46)
 	page_prev.pressed.connect(func(): _turn_page(-1))
@@ -304,6 +444,13 @@ func _build_home() -> Control:
 	page_next.pressed.connect(func(): _turn_page(1))
 	page_row.add_child(page_next)
 	return v
+
+
+func _tab_sb(c: Color, radius: int, pad: int) -> StyleBoxFlat:
+	var sb := _sb(c, radius, pad)
+	sb.content_margin_top = pad
+	sb.content_margin_bottom = pad
+	return sb
 
 
 func _page_count() -> int:
@@ -321,10 +468,7 @@ func _show_page() -> void:
 	var cards := cards_box.get_children()
 	for i in cards.size():
 		cards[i].visible = int(i / CARDS_PER_PAGE) == card_page
-	# La rangée garde sa place même cachée, pour que la vue du terminal ne bouge pas.
-	page_row.modulate.a = 1.0 if n > 1 else 0.0
-	page_prev.mouse_filter = Control.MOUSE_FILTER_STOP if n > 1 else Control.MOUSE_FILTER_IGNORE
-	page_next.mouse_filter = page_prev.mouse_filter
+	page_row.visible = n > 1
 	page_label.text = "%d / %d" % [card_page + 1, n]
 	page_prev.disabled = card_page == 0
 	page_next.disabled = card_page >= n - 1
@@ -411,20 +555,32 @@ func _rebuild_cards() -> void:
 	for k in GameData.UPGRADE_ORDER:
 		if GameData.UPGRADES[k]["tab"] != upgrade_tab or Game.upgrade_hidden(k):
 			continue
-		var card := _panel(Color("f2f5f8"), 18)
+		var card := _panel(CARD, 18)
 		card.custom_minimum_size = Vector2(212, 0)
+		card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		card.set_meta("key", k)
 		var v := VBoxContainer.new()
 		v.add_theme_constant_override("separation", 4)
 		card.add_child(v)
-		v.add_child(_label(GameData.UPGRADES[k]["name"], 20))
-		var lvl := _label("", 17, MUTED)
-		lvl.name = "Lv"
-		v.add_child(lvl)
-		var eff := _label("", 19, TEAL.darkened(0.2))
+		v.add_child(_card_head("ic_" + k, GameData.UPGRADES[k]["name"], ORANGE))
+		var bar := ProgressBar.new()
+		bar.name = "Bar"
+		bar.show_percentage = false
+		bar.custom_minimum_size = Vector2(0, 9)
+		bar.max_value = 1.0
+		bar.step = 0.001
+		bar.add_theme_stylebox_override("background", _sb(Color("dde5ed"), 5, 0))
+		bar.add_theme_stylebox_override("fill", _sb(TEAL.darkened(0.1), 5, 0))
+		v.add_child(bar)
+		v.add_child(_spacer())
+		var eff := _label("", 20, TEAL.darkened(0.25), HORIZONTAL_ALIGNMENT_CENTER)
 		eff.name = "Eff"
+		eff.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		eff.add_theme_constant_override("line_spacing", -4)
 		v.add_child(eff)
-		var b := _button("", TEAL, 22)
+		v.add_child(_spacer())
+		var b := _button("", TEAL, 23)
+		_inline_icon(b, "ic_piece", 26)
 		b.name = "Buy"
 		b.custom_minimum_size = Vector2(0, 52)
 		b.pressed.connect(func(): Game.buy_upgrade(k))
@@ -451,27 +607,23 @@ func _plan_items() -> Array:
 
 func _build_plan_cards() -> void:
 	for k in _plan_items():
-		var card := _panel(Color("f2f5f8"), 18)
+		var card := _panel(CARD, 18)
 		card.custom_minimum_size = Vector2(212, 0)
+		card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		card.set_meta("build", k)
 		var v := VBoxContainer.new()
 		v.add_theme_constant_override("separation", 4)
 		card.add_child(v)
-		var title := _label(GameData.ZONES[k]["name"] if GameData.ZONES.has(k) else GameData.BUILD_ITEMS[k]["short"], 20)
-		title.clip_text = true
-		title.custom_minimum_size = Vector2(184, 0)
-		v.add_child(title)
-		var lvl := _label("", 17, MUTED)
-		lvl.name = "Lv"
-		v.add_child(lvl)
+		var shop: bool = GameData.ZONES.has(k)
+		v.add_child(_card_head("ic_shop" if shop else "ic_" + k,
+			GameData.ZONES[k]["name"] if shop else GameData.BUILD_ITEMS[k]["short"], GameData.ZONES[k]["color"] if shop else ORANGE))
 		var desc: String = "Commerce" if GameData.ZONES.has(k) else GameData.BUILD_ITEMS[k]["desc"]
-		v.add_child(_label(desc, 17, TEAL.darkened(0.2)))
+		v.add_child(_label(desc, 16, TEAL.darkened(0.25)))
 		if Game.has_ledger():
-			v.add_child(_label("Coût : %s / min" % GameData.fmt(Game.item_upkeep(k)), 16, CORAL.darkened(0.15)))
-		var spacer := Control.new()
-		spacer.size_flags_vertical = Control.SIZE_EXPAND_FILL
-		v.add_child(spacer)
-		var b := _button("", CORAL, 21)
+			v.add_child(_label("Coût : %s / min" % GameData.fmt(Game.item_upkeep(k)), 15, CORAL.darkened(0.15)))
+		v.add_child(_spacer())
+		var b := _button("", CORAL, 20)
+		_inline_icon(b, "ic_piece", 26)
 		b.name = "Buy"
 		b.custom_minimum_size = Vector2(0, 52)
 		b.pressed.connect(func(): (airport_view as BuildView).start_place(k))
@@ -482,8 +634,8 @@ func _build_plan_cards() -> void:
 ## Onglet Comptes : recettes et dépenses de la dernière minute et depuis l'ouverture.
 func _build_ledger() -> void:
 	ledger_labels.clear()
-	var card := _panel(Color("f2f5f8"), 18)
-	card.custom_minimum_size = Vector2(656, 0)
+	var card := _panel(CARD, 18)
+	card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	var h := HBoxContainer.new()
 	h.add_theme_constant_override("separation", 18)
 	card.add_child(h)
@@ -492,7 +644,7 @@ func _build_ledger() -> void:
 		g.columns = 3
 		g.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		g.add_theme_constant_override("h_separation", 8)
-		g.add_theme_constant_override("v_separation", 2)
+		g.add_theme_constant_override("v_separation", 7)
 		h.add_child(g)
 		g.add_child(_label(side[0], 14, side[2]))
 		g.add_child(_label("/ min", 14, MUTED, HORIZONTAL_ALIGNMENT_RIGHT))
@@ -564,7 +716,7 @@ func _build_routes() -> Control:
 	route_info.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	pv.add_child(route_info)
 	route_button = _button("", CORAL, 24)
-	route_button.custom_minimum_size = Vector2(0, 64)
+	route_button.custom_minimum_size = Vector2(0, 66)
 	route_button.pressed.connect(_on_route_pressed)
 	pv.add_child(route_button)
 	return v
@@ -582,7 +734,7 @@ func _on_route_pressed() -> void:
 func _refresh_routes() -> void:
 	var id := map_view.selected_id
 	var d := GameData.airport_def(id)
-	route_title.text = String(d["name"]).to_upper()
+	route_title.text = String(d["name"])
 	var extras := "%d portes" % int(d["gates"])
 	if d["passport"]:
 		extras += "   •   vols internationaux"
@@ -621,11 +773,7 @@ func _build_crew() -> Control:
 		var h := HBoxContainer.new()
 		h.add_theme_constant_override("separation", 12)
 		p.add_child(h)
-		var av := Panel.new()
-		av.custom_minimum_size = Vector2(64, 64)
-		av.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-		av.add_theme_stylebox_override("panel", _sb([CORAL, TEAL, GEM][GameData.CREW_ORDER.find(k)], 32, 0))
-		h.add_child(av)
+		h.add_child(_icon("equipe_" + k, 78))
 		var v := VBoxContainer.new()
 		v.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		v.add_child(_label(GameData.CREW[k]["name"], 24))
@@ -634,9 +782,10 @@ func _build_crew() -> Control:
 		lv.name = "Lv"
 		v.add_child(lv)
 		h.add_child(v)
-		var b := _button("", GEM, 22)
+		var b := _button("", GEM.darkened(0.38), 23)
 		b.name = "Buy"
-		b.custom_minimum_size = Vector2(130, 60)
+		_inline_icon(b, "ic_gemme", 26)
+		b.custom_minimum_size = Vector2(118, 62)
 		b.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 		b.pressed.connect(func(): Game.buy_crew(k))
 		h.add_child(b)
@@ -655,11 +804,25 @@ func _build_stats() -> Control:
 	m.add_child(v)
 	v.add_child(_label("Statistiques", 34))
 	var p := _panel()
-	stats_label = _label("", 22)
-	p.add_child(stats_label)
+	var rows := VBoxContainer.new()
+	rows.add_theme_constant_override("separation", 14)
+	p.add_child(rows)
+	stats_values.clear()
+	for it in [["ic_seats", "Passagers transportés", TEAL], ["ic_aeroport", "Vols", CORAL], ["ic_ticket", "Pièces gagnées", ORANGE], ["ic_lignes", "Aéroports ouverts", GEM]]:
+		var h := HBoxContainer.new()
+		h.add_theme_constant_override("separation", 14)
+		h.add_child(_badge(it[0], it[2]))
+		var nl := _label(it[1], 21)
+		nl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		h.add_child(nl)
+		var val := _label("", 24, it[2].darkened(0.22), HORIZONTAL_ALIGNMENT_RIGHT)
+		h.add_child(val)
+		stats_values.append(val)
+		rows.add_child(h)
 	v.add_child(p)
 	chest_button = _button("", GEM, 20)
-	chest_button.custom_minimum_size = Vector2(0, 60)
+	_inline_icon(chest_button, "ic_coffre", 34)
+	chest_button.custom_minimum_size = Vector2(0, 68)
 	chest_button.pressed.connect(func(): Game.open_chest())
 	v.add_child(chest_button)
 	var reset := _button("Réinitialiser la partie", Color("c0504d"), 20)
@@ -670,11 +833,12 @@ func _build_stats() -> Control:
 
 func _confirm_reset() -> void:
 	var d := ConfirmationDialog.new()
+	d.title = "Confirmation"
 	d.dialog_text = "Effacer toute la progression ?"
 	d.ok_button_text = "Effacer"
 	d.cancel_button_text = "Annuler"
 	d.confirmed.connect(func(): Game.reset_game())
-	d.get_label().add_theme_color_override("font_color", Color.WHITE)
+	d.get_label().horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	add_child(d)
 	d.popup_centered(Vector2i(560, 220))
 
@@ -695,9 +859,18 @@ func _build_nav() -> Control:
 		var b := Button.new()
 		b.text = it[1]
 		b.toggle_mode = true
-		b.custom_minimum_size = Vector2(0, 70)
+		b.icon = Art.icon({"routes": "ic_lignes", "home": "ic_aeroport", "crew": "ic_equipage", "stats": "ic_stats"}[it[0]])
+		b.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		b.vertical_icon_alignment = VERTICAL_ALIGNMENT_TOP
+		b.add_theme_constant_override("icon_max_width", 34)
+		b.add_theme_constant_override("v_separation", 0)
+		for ic in ["icon_normal_color", "icon_hover_color"]:
+			b.add_theme_color_override(ic, MUTED)
+		for ic in ["icon_pressed_color", "icon_hover_pressed_color"]:
+			b.add_theme_color_override(ic, TEAL.darkened(0.2))
+		b.custom_minimum_size = Vector2(0, 64)
 		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		b.add_theme_font_size_override("font_size", 21)
+		b.add_theme_font_size_override("font_size", 17)
 		b.add_theme_stylebox_override("normal", _sb(Color.WHITE, 18))
 		b.add_theme_stylebox_override("hover", _sb(Color("f2f5f8"), 18))
 		b.add_theme_stylebox_override("pressed", _sb(Color("dff4f1"), 18))
@@ -741,7 +914,11 @@ func _refresh() -> void:
 		return
 	coin_label.text = GameData.fmt(Game.coins)
 	gem_label.text = str(Game.gems)
-	airport_label.text = String(Game.airport_def()["name"]).to_upper()
+	airport_label.text = Game.airport_def()["name"]
+	var accent: Color = Game.airport_def()["accent"]
+	if airport_panel.get_meta("accent", Color.BLACK) != accent:
+		airport_panel.set_meta("accent", accent)
+		airport_panel.add_theme_stylebox_override("panel", _card_sb(accent.darkened(0.08), 20, 14))
 	if Game.has_ledger():
 		# Bénéfice : recettes moins dépenses récurrentes et achats de la dernière minute.
 		var net := 0.0
@@ -750,12 +927,12 @@ func _refresh() -> void:
 			minute[it[0]] = -float(it[2])
 		for c in minute:
 			net += float(minute[c])
-		income_title.text = "BÉNÉFICE / MIN"
+		income_title.text = "Bénéfice / min"
 		income_label.text = ("-" if net < 0.0 else "") + GameData.fmt(absf(net))
 		income_label.add_theme_color_override("font_color", CORAL.darkened(0.2) if net < 0.0 else INK)
 		_refresh_ledger()
 	else:
-		income_title.text = "REVENUS / MIN"
+		income_title.text = "Revenus / min"
 		income_label.text = GameData.fmt(Game.income_per_min)
 		income_label.add_theme_color_override("font_color", INK)
 	var passive := Game.passive_income_per_min() * Game.boost_mult()
@@ -769,14 +946,14 @@ func _refresh() -> void:
 		boost_button.text = "Boost dans %s" % _mmss(Game.boost_ready_at - t)
 		boost_button.disabled = true
 	else:
-		boost_button.text = "Boost ×2 (3 min)"
+		boost_button.text = "Boost ×2 · 3 min"
 		boost_button.disabled = false
 	var ids := Game.zone_ids()
 	for i in zone_buttons.size():
 		var z: String = ids[i]
 		var b: Button = zone_buttons[i]
 		b.visible = not Game.zone_open(z) and not (airport_view is BuildView)
-		b.text = "Ouvrir  " + GameData.fmt(Game.zone_cost(z))
+		b.text = GameData.fmt(Game.zone_cost(z))
 		b.disabled = Game.coins < Game.zone_cost(z)
 	for card in cards_box.get_children():
 		if card.has_meta("build"):
@@ -788,7 +965,7 @@ func _refresh() -> void:
 				bb.text = "Posé" if GameData.ZONES.has(bk) else "MAX"
 				bb.disabled = true
 			else:
-				bb.text = "Placer  " + GameData.fmt(Game.build_cost(bk))
+				bb.text = "Placer " + GameData.fmt(Game.build_cost(bk))
 				bb.disabled = Game.coins < Game.build_cost(bk)
 			continue
 		if not card.has_meta("key"):
@@ -797,7 +974,9 @@ func _refresh() -> void:
 		var lv: Label = card.find_child("Lv", true, false)
 		var eff: Label = card.find_child("Eff", true, false)
 		var b: Button = card.find_child("Buy", true, false)
-		lv.text = "Niv. %d / %d" % [Game.lv(k), Game.upgrade_max(k)]
+		lv.text = "Niveau %d / %d" % [Game.lv(k), Game.upgrade_max(k)]
+		var bar: ProgressBar = card.find_child("Bar", true, false)
+		bar.value = Game.lv(k) / float(maxi(1, Game.upgrade_max(k)))
 		if Game.upgrade_maxed(k):
 			eff.text = "Maximum atteint"
 			b.text = "MAX"
@@ -812,17 +991,18 @@ func _refresh() -> void:
 		var k: String = p.get_meta("key")
 		var lv: Label = p.find_child("Lv", true, false)
 		var b: Button = p.find_child("Buy", true, false)
-		lv.text = "Niv. %d / %d" % [Game.crew_lv(k), GameData.CREW[k]["max"]]
+		lv.text = "Niveau %d / %d" % [Game.crew_lv(k), GameData.CREW[k]["max"]]
 		if Game.crew_maxed(k):
 			b.text = "MAX"
 			b.disabled = true
 		else:
 			var c := GameData.crew_cost(k, Game.crew_lv(k))
-			b.text = "%d gemmes" % c
+			b.text = str(c)
 			b.disabled = Game.gems < c
-	stats_label.text = "Passagers transportés : %s\nVols : %s\nPièces gagnées : %s\nAéroports ouverts : %d / %d" % [
-		GameData.fmt(Game.stats["pax"]), GameData.fmt(Game.stats["flights"]), GameData.fmt(Game.stats["earned"]),
-		Game.airports.size(), GameData.AIRPORTS.size()]
+	var st := [GameData.fmt(Game.stats["pax"]), GameData.fmt(Game.stats["flights"]), GameData.fmt(Game.stats["earned"]),
+		"%d / %d" % [Game.airports.size(), GameData.AIRPORTS.size()]]
+	for i in stats_values.size():
+		stats_values[i].text = st[i]
 	if Game.chest_ready():
 		chest_button.text = "Ouvrir le coffre : +%d gemmes" % GameData.CHEST_GEMS
 		chest_button.disabled = false
@@ -848,6 +1028,6 @@ func _show_offline_popup() -> void:
 	d.ok_button_text = "Récupérer"
 	d.confirmed.connect(func(): Game.claim_offline())
 	d.canceled.connect(func(): Game.claim_offline())
-	d.get_label().add_theme_color_override("font_color", Color.WHITE)
+	d.get_label().horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	add_child(d)
 	d.popup_centered(Vector2i(600, 260))

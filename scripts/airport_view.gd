@@ -1,6 +1,6 @@
 class_name AirportView
 extends Control
-## Vue de l'aéroport : simulation des passagers et dessin procédural (aucun asset).
+## Vue de l'aéroport : simulation des passagers et dessin (images de l'atlas, voir art.gd).
 ## Parcours : navette → enregistrement → sûreté → (passeports) → (commerce)
 ## → salle d'embarquement → l'un des avions à quai.
 ## Chaque aéroport a son plan (miroir ou non), ses zones et ses couleurs, de 1 à 3 portes,
@@ -19,14 +19,19 @@ const C_ZONE := Color("e9e1d2")
 const C_TEAL := Color("1fb5a8")
 const C_CORAL := Color("ff7a59")
 const C_SAND := Color("ffd27d")
-const C_ROAD := Color("36404d")
+const C_ROAD := Color("56616f")
 const C_GRASS := Color("8fcf9a")
 const C_GEM := Color("b58cff")
-const PAX_COLORS := [Color("ff7a59"), Color("1fb5a8"), Color("6c7ce0"), Color("f2b632"), Color("e05f9a"), Color("4caf6e")]
+## Apparences des voyageurs dans l'atlas : 6 couleurs de vêtements × 4 visages.
+const PAX_LOOKS := [
+	"pax_0_0", "pax_0_1", "pax_0_2", "pax_0_3", "pax_1_0", "pax_1_1", "pax_1_2", "pax_1_3",
+	"pax_2_0", "pax_2_1", "pax_2_2", "pax_2_3", "pax_3_0", "pax_3_1", "pax_3_2", "pax_3_3",
+	"pax_4_0", "pax_4_1", "pax_4_2", "pax_4_3", "pax_5_0", "pax_5_1", "pax_5_2", "pax_5_3",
+]
 const GATE_NAMES := ["A", "B", "C", "D"]
 const CORRIDOR_H := 30.0
 const C_BUS_ARR := Color("ffd27d")
-const C_BUS_DEP := Color("4f8fe0")
+const C_BUS_DEP := Color("5b9bec")
 # Extérieur : trottoir, places de bus (garées nez vers le terminal), puis une voie de circulation.
 const OUTSIDE_H := 140.0
 const BUS_LEN := 76.0
@@ -41,7 +46,7 @@ class Pax:
 	var path: Array = []
 	var state: int = 0
 	var timer: float = 0.0
-	var color: Color
+	var look := 0              # indice dans PAX_LOOKS
 	var shop: String = ""
 	var seat: int = -1
 	var slot: int = -1
@@ -107,7 +112,6 @@ var buses_done := {"arr": 0, "dep": 0}  # bus repartis (pour les tests)
 var terminal_rect := Rect2()
 var apron_h := 0.0
 var road_y := 0.0
-var floor_color := Color("f6f1e7")
 var accent := C_CORAL
 
 var play_time := 0.0
@@ -117,11 +121,15 @@ var event_timer := 0.0
 var events_claimed := 0
 var seats_flown := 0             # sièges des avions partis (pour mesurer le remplissage)
 var _rng := RandomNumberGenerator.new()
-var _font: Font
+var cv: CanvasItem = self        # calque en cours de dessin
+var _bg: Control                 # décor fixe, sous les éléments qui bougent
+var wall := Color.WHITE          # couleurs de l'aéroport (Art.THEMES)
+var hall_color := Color.WHITE
+var seat_color := Color.WHITE
 
 
 func _ready() -> void:
-	_font = ThemeDB.fallback_font
+	_make_background()
 	_rng.randomize()
 	resized.connect(_layout)
 	Game.changed.connect(_on_game_changed)
@@ -151,6 +159,7 @@ func reset_sim() -> void:
 
 func _on_game_changed() -> void:
 	_rebuild_desks()
+	_redraw_background()
 
 
 # --- Mise en page ----------------------------------------------------------
@@ -161,7 +170,10 @@ func _layout() -> void:
 	if w < 10.0 or h < 10.0:
 		return
 	var d := Game.airport_def()
-	floor_color = d["floor"]
+	var th := Art.theme_of(Game.current_airport)
+	wall = th["mur"]
+	hall_color = th["moquette"]
+	seat_color = th["siege"]
 	accent = d["accent"]
 	plane_scale = float(d["plane_scale"])
 	mirror = d["mirror"]
@@ -173,7 +185,7 @@ func _layout() -> void:
 	terminal_rect = Rect2(16, apron_h + 14, w - 32, road_y - apron_h - 26)
 	corridor_y = terminal_rect.position.y + CORRIDOR_H * 0.5
 	_layout_interior()
-	queue_redraw()
+	_redraw_background()
 
 
 ## Intérieur du terminal : plan fixe (salle, postes, commerces).
@@ -203,15 +215,17 @@ func _layout_interior() -> void:
 	hall_occupant = []
 	var cols := 8
 	var rows := GameData.HALL_SEATS / cols
+	# Sur les grands écrans, les rangées s'écartent pour occuper la salle.
+	var row_h := clampf((hall_rect.size.y - 58.0) / float(rows - 1), 26.0, 46.0)
 	for r in rows:
 		for c in cols:
 			var sx := hall_rect.position.x + 26 + c * (hall_rect.size.x - 52) / float(cols - 1)
-			var sy := hall_rect.position.y + 44 + r * 28
+			var sy := hall_rect.position.y + 40 + r * row_h
 			hall_seats.append(Vector2(sx, sy))
 			hall_occupant.append(old_occ[hall_seats.size() - 1] if hall_seats.size() - 1 < old_occ.size() else null)
 	# Postes : enregistrement (bas), sûreté et éventuellement passeports (milieu).
-	var check_y := t.end.y - t.size.y * 0.22
-	var sec_y := hall_rect.end.y + (check_y - hall_rect.end.y) * 0.5
+	var check_y := t.end.y - t.size.y * 0.205
+	var sec_y := hall_rect.end.y + (check_y - hall_rect.end.y) * 0.44
 	_make_station("checkin", Vector2(rx, check_y), rw, Vector2(rx + rw * (0.38 if mirror else 0.62), check_y + 46), 4)
 	chain = ["checkin", "security"]
 	if d["passport"]:
@@ -319,12 +333,14 @@ func _desk_x(st: Dictionary, i: int, n: int) -> float:
 func _queue_spot(st: Dictionary, i: int) -> Vector2:
 	var o: Vector2 = st["queue_origin"]
 	var per_row := 9 if float(st["width"]) > 300.0 else 7
-	var half := (per_row - 1) * 7.0
+	var step := 19.0 if per_row == 9 else 17.0
+	# La tête de file reste près du poste : l'écartement ne ralentit pas le service.
+	var head := (per_row - 1) * 7.0
 	var row := int(i / per_row)
 	var col := i % per_row
-	var dir := 1.0 if row % 2 == 0 else -1.0
-	var x := o.x + (col * 14.0 - half) * dir
-	return Vector2(x, o.y + row * 14.0)
+	var c := col if row % 2 == 0 else per_row - 1 - col
+	var x := o.x + c * step - head
+	return Vector2(x, o.y + row * 17.0)
 
 
 ## Une file tient sur deux rangées au plus, pour ne pas déborder sur le poste du dessous.
@@ -487,7 +503,7 @@ func _arrived(p: Pax) -> void:
 func _new_pax(pos: Vector2) -> Pax:
 	var p := Pax.new()
 	p.pos = pos
-	p.color = PAX_COLORS[_rng.randi() % PAX_COLORS.size()]
+	p.look = _rng.randi() % PAX_LOOKS.size()
 	p.speed = _rng.randf_range(0.88, 1.12)
 	p.jit = Vector2(_rng.randf_range(-5, 5), _rng.randf_range(-4, 4))
 	p.phase = _rng.randf() * TAU
@@ -712,7 +728,7 @@ func _update_station(key: String, service: float, delta: float) -> void:
 				n.state = P.TO_DESK
 				n.timer = service
 				n.desk_x = desks[i].x
-				_go(n, desks[i] + Vector2(0, 16))
+				_go(n, desks[i] + Vector2(0, 24))
 				_refresh_queue(st)
 		else:
 			var sp: Pax = p
@@ -996,50 +1012,108 @@ func _try_claim_at(pos: Vector2) -> bool:
 
 
 # --- Dessin ----------------------------------------------------------------
+# Deux calques : le décor (_bg, redessiné seulement quand le plan change) et,
+# par-dessus, ce qui bouge (redessiné à chaque image). `cv` est le calque en cours.
+
+func _make_background() -> void:
+	_bg = Control.new()
+	_bg.show_behind_parent = true
+	_bg.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_bg.texture_repeat = CanvasItem.TEXTURE_REPEAT_ENABLED
+	_bg.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_bg.draw.connect(_draw_background)
+	add_child(_bg)
+
+
+func _redraw_background() -> void:
+	if _bg:
+		_bg.queue_redraw()
+
+
+func _draw_background() -> void:
+	if size.x < 10.0 or not _laid_out():
+		return
+	cv = _bg
+	var w := size.x
+	var h := size.y
+	Art.sol(cv, "herbe", Rect2(0, apron_h, w, h - apron_h))
+	Art.sol(cv, "beton", Rect2(0, 0, w, apron_h + 2))
+	cv.draw_rect(Rect2(0, apron_h + 2, w, 3), Color(0, 0, 0, 0.12))
+	for i in plane_x.size():
+		var px: float = plane_x[i]
+		cv.draw_line(Vector2(px, 0), Vector2(px, apron_h - 5), C_TARMAC_LINE, 3.0)
+		cv.draw_line(Vector2(px - 14, apron_h - 5), Vector2(px + 14, apron_h - 5), C_TARMAC_LINE, 3.0)
+	_draw_outside()
+	# Terminal : murs en relief et sol propre à l'aéroport.
+	var t := terminal_rect
+	Art.box(cv, t.grow_individual(8, 0, 8, 15), Color(0.1, 0.2, 0.12, 0.16), 20)
+	Art.box(cv, t.grow_individual(7, 7, 7, 12), wall.darkened(0.3), 16)
+	Art.box(cv, t.grow(7), wall, 16)
+	Art.box(cv, t.grow(3), wall.lightened(0.22), 12)
+	Art.sol(cv, Game.current_airport, t)
+	cv.draw_rect(Rect2(t.position, Vector2(t.size.x, 7)), Color(0.3, 0.18, 0.09, 0.16))
+	cv.draw_rect(Rect2(t.position, Vector2(6, t.size.y)), Color(0.3, 0.18, 0.09, 0.10))
+	for x in [entrance.x, exit_door.x]:
+		cv.draw_rect(Rect2(x - 26, t.end.y, 52, 13), Color("a9d5e2"))
+		cv.draw_rect(Rect2(x - 26, t.end.y, 52, 4), Color("d3eef7"))
+		Art.box(cv, Rect2(x - 22, t.end.y - 12, 44, 11), Color(0.25, 0.3, 0.38, 0.35), 3)
+	_draw_corridor()
+	_draw_interior()
+	# Panneaux au-dessus des portes du terminal.
+	Art.plate(cv, Vector2(entrance.x, road_y - 5), "Départs", Color("b07a1e"))
+	Art.plate(cv, Vector2(exit_door.x, road_y - 5), "Arrivées", Color("3f77c9"))
+	cv = self
+
 
 func _draw() -> void:
 	if size.x < 10.0 or not _laid_out():
 		return
-	var w := size.x
-	var h := size.y
-	# Pelouse + tarmac
-	draw_rect(Rect2(0, 0, w, h), C_GRASS)
-	draw_rect(Rect2(0, 0, w, apron_h + 8), C_TARMAC)
-	for i in plane_x.size():
-		_dashed_line(Vector2(plane_x[i], 0), Vector2(plane_x[i], apron_h), C_TARMAC_LINE, 3.0, 14.0)
-	_draw_outside()
-	# Terminal
-	_rounded(terminal_rect.grow(6), C_WALL, 18)
-	_rounded(terminal_rect, floor_color, 14)
-	draw_rect(Rect2(entrance.x - 26, terminal_rect.end.y - 4, 52, 12), floor_color)
-	draw_rect(Rect2(exit_door.x - 20, terminal_rect.end.y - 4, 40, 12), floor_color)
-	_draw_corridor()
-	_draw_interior()
-	# Avions + passerelles
+	cv = self
 	for i in mini(planes.size(), plane_x.size()):
 		_draw_plane(i)
+	for i in gate_x.size():
+		Art.plate(cv, Vector2(gate_x[i], terminal_rect.position.y - 7), "Porte " + GATE_NAMES[i], accent)
 	for b in buses:
 		_draw_bus(b)
-	for p in pax:
-		_draw_pax(p)
+	if pending.size() > 0:
+		# Bus qui attendent d'entrer : embouteillage hors de l'écran.
+		Art.plate(cv, Vector2(42, lane_y - 32), "+%d bus" % pending.size(), C_CORAL)
+	# Du fond vers l'avant, pour que les voyageurs se recouvrent correctement.
+	var order := PackedVector2Array()
+	order.resize(pax.size())
+	for i in pax.size():
+		order[i] = Vector2(pax[i].pos.y, i)
+	order.sort()
+	for o in order:
+		_draw_pax(pax[int(o.y)])
+	_draw_above_pax()
 	_draw_bus_labels()
 	_draw_overlay()
 	for e in events:
 		_draw_event(e)
 	for t in texts:
 		var a := 1.0 - clampf((t["t"] - 0.8) / 0.6, 0.0, 1.0)
-		var c: Color = t["color"]
-		_label(t["pos"] + Vector2(1, 1), t["text"], 26, Color(0, 0, 0, 0.35 * a), true)
-		_label(t["pos"], t["text"], 26, Color(c, a), true)
+		Art.text(cv, t["pos"], t["text"], 25, Color(t["color"], a), true, Color(0.1, 0.16, 0.25, 0.85 * a))
 
 
 func _draw_interior() -> void:
 	_draw_hall()
-	_draw_station("checkin", "Enregistrement", C_TEAL)
-	_draw_station("security", "Sûreté", Color("6c7ce0"))
+	_draw_station("checkin", "Enregistrement")
+	_draw_station("security", "Sûreté")
 	if stations.has("passport"):
-		_draw_station("passport", "Passeports", accent)
+		_draw_station("passport", "Passeports")
 	_draw_zones()
+	# Plantes dans les coins libres du hall.
+	var side := hall_rect.end.x - 10 if not mirror else hall_rect.position.x + 10
+	Art.sprite(cv, "plante", Vector2(side, terminal_rect.end.y - 20))
+	if not mirror:
+		Art.sprite(cv, "plante", Vector2(side, stations["security"]["origin"].y - 44))
+
+
+## Dessus des portiques : les voyageurs passent dessous.
+func _draw_above_pax() -> void:
+	for d in stations["security"]["desks"]:
+		Art.sprite(cv, "portique_h", d + Vector2(0, -14))
 
 
 ## Appelé après le dessin des passagers (surimpressions du mode plan).
@@ -1047,28 +1121,12 @@ func _draw_overlay() -> void:
 	pass
 
 
-func _rounded(r: Rect2, c: Color, radius: float) -> void:
-	var sb := StyleBoxFlat.new()
-	sb.bg_color = c
-	sb.set_corner_radius_all(int(radius))
-	sb.anti_aliasing = true
-	draw_style_box(sb, r)
-
-
-func _label(pos: Vector2, s: String, fs: int, c: Color, centered := false) -> void:
-	var p := pos
-	if centered:
-		var sz := _font.get_string_size(s, HORIZONTAL_ALIGNMENT_LEFT, -1, fs)
-		p -= Vector2(sz.x * 0.5, -fs * 0.35)
-	draw_string(_font, p, s, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, c)
-
-
 func _dashed_line(a: Vector2, b: Vector2, c: Color, width: float, dash: float) -> void:
 	var d := a.distance_to(b)
 	var dir := (b - a) / d
 	var t := 0.0
 	while t < d:
-		draw_line(a + dir * t, a + dir * minf(t + dash, d), c, width)
+		cv.draw_line(a + dir * t, a + dir * minf(t + dash, d), c, width)
 		t += dash * 2.0
 
 
@@ -1076,45 +1134,41 @@ func _dashed_line(a: Vector2, b: Vector2, c: Color, width: float, dash: float) -
 func _draw_outside() -> void:
 	var w := size.x
 	var h := size.y
-	draw_rect(Rect2(0, road_y - 8, w, h - road_y + 8), C_ROAD)
-	draw_rect(Rect2(0, road_y - 8, w, 22), Color("c9ced6"))
-	_dashed_line(Vector2(0, lane_y + 22), Vector2(w, lane_y + 22), Color(1, 1, 1, 0.25), 2.0, 22.0)
+	cv.draw_rect(Rect2(0, road_y - 8, w, h - road_y + 8), C_ROAD)
+	Art.sol(cv, "trottoir", Rect2(0, road_y - 8, w, 21))
+	cv.draw_rect(Rect2(0, road_y + 13, w, 4), Color("a59f90"))
+	cv.draw_rect(Rect2(0, road_y + 17, w, 5), Color(0, 0, 0, 0.14))
+	_dashed_line(Vector2(0, lane_y + 22), Vector2(w, lane_y + 22), Color(1, 1, 1, 0.6), 3.0, 24.0)
+	var taken := []
 	for kind in bays:
 		var col := C_BUS_ARR if kind == "arr" else C_BUS_DEP
 		for bay in bays[kind]:
 			var x: float = bay["x"]
-			var top := road_y + 14.0
-			draw_line(Vector2(x - 25, top), Vector2(x - 25, top + 80), Color(1, 1, 1, 0.55), 2.0)
-			draw_line(Vector2(x + 25, top), Vector2(x + 25, top + 80), Color(1, 1, 1, 0.55), 2.0)
-			draw_rect(Rect2(x - 25, top, 50, 4), col)
-	# Panneaux au-dessus des portes du terminal.
-	_pill(Vector2(entrance.x, road_y + 4), "Départs", C_BUS_ARR.darkened(0.35))
-	_pill(Vector2(exit_door.x, road_y + 4), "Arrivées", C_BUS_DEP.darkened(0.2))
-	# Bus qui attendent d'entrer : embouteillage hors de l'écran.
-	if pending.size() > 0:
-		_pill(Vector2(34, lane_y - 30), "+%d bus" % pending.size(), C_CORAL)
-
-
-func _pill(c: Vector2, text: String, col: Color) -> void:
-	var fs := 13
-	var sz := _font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, fs)
-	_rounded(Rect2(c.x - sz.x * 0.5 - 7, c.y - 9, sz.x + 14, 18), col, 9)
-	_label(c, text, fs, Color.WHITE, true)
+			var top := road_y + 17.0
+			taken.append(x)
+			cv.draw_rect(Rect2(x - 25, top, 50, 77), Color(1, 1, 1, 0.05))
+			cv.draw_line(Vector2(x - 25, top), Vector2(x - 25, top + 77), Color(1, 1, 1, 0.65), 2.5)
+			cv.draw_line(Vector2(x + 25, top), Vector2(x + 25, top + 77), Color(1, 1, 1, 0.65), 2.5)
+			cv.draw_rect(Rect2(x - 25, top, 50, 4), col)
+	# Arbres sur le trottoir, là où ils ne gênent ni les bus ni les portes.
+	var tree: String = Art.theme_of(Game.current_airport)["arbre"]
+	var tx := 24.0
+	while tx < w - 10.0:
+		var free := absf(tx - entrance.x) > 70.0 and absf(tx - exit_door.x) > 70.0
+		for x in taken:
+			free = free and absf(tx - x) > 46.0
+		if free:
+			Art.sprite(cv, tree, Vector2(tx, road_y + 7), Color.WHITE, 0.72)
+			tx += 92.0
+		else:
+			tx += 12.0
 
 
 func _draw_bus(b: Bus) -> void:
 	var col := C_BUS_ARR if b.kind == "arr" else C_BUS_DEP
-	draw_set_transform(b.pos, b.ang)
-	var L := BUS_LEN
-	var W := BUS_W
-	_rounded(Rect2(-L * 0.5 + 2, -W * 0.5 + 3, L, W), Color(0, 0, 0, 0.2), 8)
-	_rounded(Rect2(-L * 0.5, -W * 0.5, L, W), col, 8)
-	_rounded(Rect2(-L * 0.5 + 8, -W * 0.5 + 5, L - 24, W - 10), col.lightened(0.25), 4)
-	for k in 5:
-		draw_rect(Rect2(-L * 0.5 + 12 + k * 11, -W * 0.5 + 1, 7, 3), Color("3a4a5e"))
-		draw_rect(Rect2(-L * 0.5 + 12 + k * 11, W * 0.5 - 4, 7, 3), Color("3a4a5e"))
-	draw_rect(Rect2(L * 0.5 - 10, -W * 0.5 + 4, 6, W - 8), Color("3a4a5e"))
-	draw_set_transform(Vector2.ZERO)
+	cv.draw_set_transform(b.pos, b.ang)
+	Art.tinted(cv, "bus", Vector2.ZERO, col)
+	cv.draw_set_transform(Vector2.ZERO)
 
 
 ## Nombre de voyageurs à bord des bus garés.
@@ -1122,55 +1176,69 @@ func _draw_bus_labels() -> void:
 	for b in buses:
 		if b.state != BusState.PARKED:
 			continue
-		var c: Vector2 = b.pos + Vector2(0, 10)
-		var txt := str(b.load)
-		_rounded(Rect2(c.x - 16, c.y - 9, 32, 18), Color(0, 0, 0, 0.55), 9)
-		_label(c, txt, 13, Color.WHITE, true)
+		var c: Vector2 = b.pos + Vector2(0, 30)
+		Art.box(cv, Rect2(c.x - 20, c.y - 11, 40, 22), Color("1c2a3c"), 11)
+		Art.text(cv, c, str(b.load), 15, Color.WHITE, true)
 
 
 ## Couloir le long des portes, en haut du terminal.
 func _draw_corridor() -> void:
 	var t := terminal_rect
-	_rounded(Rect2(t.position.x + 6, t.position.y + 4, t.size.x - 12, CORRIDOR_H - 6), floor_color.darkened(0.06), 8)
-	for i in gate_x.size():
-		var gx: float = gate_x[i]
-		_rounded(Rect2(gx - 34, t.position.y + 4, 68, CORRIDOR_H - 6), accent, 6)
-		_label(Vector2(gx, t.position.y + 4 + (CORRIDOR_H - 6) * 0.5), "Porte " + GATE_NAMES[i], 15, Color.WHITE, true)
+	Art.box(cv, Rect2(t.position.x + 6, t.position.y + 9, t.size.x - 12, CORRIDOR_H - 9), Color(wall.darkened(0.12), 0.32), 6)
+	var x := t.position.x + 24.0
+	while x < t.end.x - 16.0:
+		var c := Vector2(x, t.position.y + 9 + (CORRIDOR_H - 9) * 0.5)
+		cv.draw_polyline(PackedVector2Array([c + Vector2(-3, -5), c + Vector2(3, 0), c + Vector2(-3, 5)]), Color(wall.darkened(0.25), 0.55), 2.2, true)
+		x += 34.0
 
 
 func _draw_hall() -> void:
 	var r := hall_rect
-	_rounded(r, C_ZONE, 10)
-	_label(r.position + Vector2(10, 22), "Salle d'embarquement", 18, Color("7a6f60"))
-	for i in hall_seats.size():
-		var s: Vector2 = hall_seats[i]
-		_rounded(Rect2(s.x - 9, s.y - 8, 18, 16), Color("c9bfae"), 4)
+	Art.box(cv, r.grow(2), wall.darkened(0.18), 6)
+	Art.sol(cv, "moquette", r, hall_color)
+	cv.draw_rect(r.grow(-5), Color(1, 1, 1, 0.22), false, 2.0)
+	for s in hall_seats:
+		Art.tinted(cv, "siege", s + Vector2(0, 2), seat_color)
+	Art.tag(cv, r.position + Vector2(8, 6), "Salle d'embarquement")
 
 
-func _draw_station(key: String, title: String, col: Color) -> void:
+func _draw_station(key: String, title: String) -> void:
 	var st: Dictionary = stations[key]
 	var o: Vector2 = st["origin"]
-	_label(Vector2(o.x + 4, o.y - 30), title, 18, Color("7a6f60"))
 	var maxd: int = st["max"]
 	var desks: Array = st["desks"]
-	for i in maxd:
+	if key == "checkin":
+		var tw := Art.text_w(title, 14) + 16.0
+		Art.tag(cv, Vector2(o.x + float(st["width"]) - tw - 2 if mirror else o.x, o.y - 11), title)
+	else:
+		Art.tag(cv, Vector2(o.x, o.y - 52), title)
+	for i in range(desks.size(), maxd):
 		var x := _desk_x(st, i, maxd)
-		if i < desks.size():
-			x = desks[i].x
-			match key:
-				"security":
-					draw_rect(Rect2(x - 26, o.y - 10, 10, 34), Color("9aa6b8"))
-					draw_rect(Rect2(x + 16, o.y - 10, 10, 34), Color("9aa6b8"))
-					draw_rect(Rect2(x - 26, o.y - 14, 52, 6), col)
-				"passport":
-					_rounded(Rect2(x - 20, o.y - 12, 40, 22), col, 5)
-					draw_rect(Rect2(x - 20, o.y + 10, 4, 14), Color("9aa6b8"))
-					draw_rect(Rect2(x + 16, o.y + 10, 4, 14), Color("9aa6b8"))
-				_:
-					_rounded(Rect2(x - 24, o.y - 8, 48, 16), col, 5)
-			draw_circle(Vector2(x, o.y - 16), 7, Color("2d3a4a"))
-		else:
-			_rounded(Rect2(x - 24, o.y - 8, 48, 16), Color(0, 0, 0, 0.07), 5)
+		# Emplacement d'un futur poste, s'il ne touche pas un poste ouvert.
+		if desks.all(func(d): return absf(d.x - x) > 54.0):
+			Art.box(cv, Rect2(x - 24, o.y - 8, 48, 17), Color(0.3, 0.18, 0.09, 0.07), 5)
+	for d in desks:
+		match key:
+			"security":
+				Art.sprite(cv, "portique", d)
+			"passport":
+				_counter(d, accent, "comptoir", "agent2", 1.0, 1.0)
+			_:
+				_counter(d, C_TEAL, "comptoir", "agent", 1.0, 1.0)
+	if key == "security":
+		# Tapis à rayons X à gauche du premier portique, agent à droite du dernier.
+		var first: Vector2 = desks[0]
+		var last: Vector2 = desks[-1]
+		if first.x - 62.0 > o.x:
+			Art.sprite(cv, "tapis_x", first + Vector2(-46, 2), Color.WHITE, 0.85)
+		if last.x + 50.0 < o.x + float(st["width"]):
+			Art.sprite(cv, "agent2", last + Vector2(42, 0))
+
+
+## Agent debout derrière son comptoir.
+func _counter(p: Vector2, col: Color, sprite: String, who: String, scale: float, alpha: float) -> void:
+	Art.sprite(cv, who, p + Vector2(0, -12) * scale, Color(1, 1, 1, alpha), scale)
+	Art.tinted(cv, sprite, p, col, scale, alpha)
 
 
 func _draw_zones() -> void:
@@ -1178,100 +1246,142 @@ func _draw_zones() -> void:
 		if not zone_rects.has(z):
 			continue
 		var r: Rect2 = zone_rects[z]
-		var open := Game.zone_open(z)
 		var def: Dictionary = GameData.ZONES[z]
-		_rounded(r, C_ZONE if open else Color("ddd6ca"), 10)
-		_label(r.position + Vector2(10, 22), def["name"], 18, Color("7a6f60"))
-		if open:
-			_draw_zone_art(r, def["style"], def["color"])
+		if Game.zone_open(z):
+			_draw_zone_room(r, z, 1.0)
+			# Ouverture côté allée.
+			var door := _zone_door(z)
+			Art.sol(cv, _zone_floor(z)[0], Rect2(door.x - 5, door.y - 17, 10, 34), _zone_floor(z)[1])
 		else:
-			var c := r.get_center() + Vector2(0, -6)
-			# Cadenas
-			draw_arc(c + Vector2(0, -6), 9, PI, TAU, 16, Color("9a9184"), 4)
-			_rounded(Rect2(c.x - 13, c.y - 6, 26, 20), Color("9a9184"), 4)
+			Art.box(cv, r, Color(0.3, 0.18, 0.09, 0.09), 9)
+			cv.draw_rect(r.grow(-5), Color(0.3, 0.18, 0.09, 0.10), false, 2.0)
+			Art.sprite(cv, "cadenas", r.get_center() + Vector2(0, -8), Color.WHITE, 0.8)
+		Art.tag(cv, r.position + Vector2(5, 4), def["name"])
 
 
-func _draw_zone_art(r: Rect2, style: String, col: Color) -> void:
-	var c := r.get_center() + Vector2(0, 8)
-	match style:
+## Sol d'un commerce : [image, teinte].
+func _zone_floor(z: String) -> Array:
+	var def: Dictionary = GameData.ZONES[z]
+	var col: Color = def["color"]
+	match def["style"]:
 		"tables":
-			for i in 2:
-				draw_circle(c + Vector2(-30 + i * 60, 0), 14, col)
-			_rounded(Rect2(r.position.x + 10, r.end.y - 22, r.size.x - 20, 12), col.darkened(0.3), 4)
+			return ["bois", Color.WHITE]
+		"rayons":
+			return ["dalle", Color.WHITE.lerp(col, 0.16)]
+		"fauteuils":
+			return ["moquette", col.darkened(0.12).lerp(Color("8fa3b5"), 0.35)]
+		"jeux":
+			return ["mousse", Color.WHITE.lerp(col, 0.42)] if z == "jeux" else ["sable", Color.WHITE]
+	return ["sable", Color.WHITE]
+
+
+## Commerce meublé. Le mobilier s'adapte à la taille de la salle ; les places des
+## clients (_shop_spot) et l'entrée restent dégagées.
+func _draw_zone_room(r: Rect2, z: String, alpha: float) -> void:
+	var def: Dictionary = GameData.ZONES[z]
+	var col: Color = def["color"]
+	var fl := _zone_floor(z)
+	Art.room(cv, r, wall, fl[0], fl[1], alpha)
+	var k := clampf(minf(r.size.y / 108.0, r.size.x / 165.0), 0.66, 1.0 if def["style"] in ["rayons", "etals"] else 1.25)
+	var big := k > 0.9
+	var white := Color(1, 1, 1, alpha)
+	var at := func(fx: float, fy: float) -> Vector2: return r.position + Vector2(r.size.x * fx, r.size.y * fy)
+	match def["style"]:
+		"tables":
+			for fx in [0.35, 0.65]:
+				Art.tinted(cv, "table", at.call(fx, 0.50), col.lightened(0.15), k * 0.92, alpha)
+			var bw := r.size.x * (0.5 if big else 0.34)
+			var b: Vector2 = Vector2(r.position.x + 10, r.end.y - 21 * k)
+			Art.sprite(cv, "cook", Vector2(b.x + bw * 0.8, b.y - 7 * k), white, k)
+			Art.box(cv, Rect2(b.x, b.y, bw, 15 * k), Color(Color("7a4422"), alpha), 4)
+			Art.box(cv, Rect2(b.x, b.y - 4 * k, bw, 14 * k), Color(Color("b06c3e"), alpha), 4)
+			Art.sprite(cv, "bar_deco" if big else "vitrine", Vector2(b.x + bw * 0.5, b.y + (3 if big else 0) * k), white, k if big else 0.75)
 		"rayons":
 			for i in 3:
-				_rounded(Rect2(r.position.x + 14 + i * (r.size.x - 28) / 3.0, r.position.y + 34, (r.size.x - 28) / 3.0 - 8, 10), col, 3)
-			_rounded(Rect2(c.x - 22, r.end.y - 26, 44, 14), col.darkened(0.25), 4)
+				Art.tinted(cv, "rayon", at.call(0.2 + i * 0.3, 0.42), col, k, alpha)
+			Art.tinted(cv, "presentoir", at.call(0.5 if big else 0.24, 0.80), col.lightened(0.25), k, alpha)
+			Art.sprite(cv, "vendeur", at.call(0.68 if big else 0.42, 0.80), white, k)
 		"fauteuils":
-			for i in 2:
-				_rounded(Rect2(c.x - 50 + i * 60, c.y - 12, 40, 26), col, 8)
+			for fx in [0.27, 0.73]:
+				Art.tinted(cv, "canape", at.call(fx, 0.55), col.lightened(0.12), k, alpha)
+			Art.sprite(cv, "gueridon", at.call(0.5, 0.58), white, k)
+			Art.sprite(cv, "plante", at.call(0.09, 0.82), white, k * 0.85)
+			Art.sprite(cv, "plante", at.call(0.91, 0.30 if not big else 0.82), white, k * 0.85)
 		"etals":
-			var sw := (r.size.x - 28) / 3.0
+			Art.tinted(cv, "tapis", at.call(0.5, 0.78), col.darkened(0.1), k * 0.9, alpha)
 			for i in 3:
-				var x := r.position.x + 14 + i * sw
-				for k in 4:
-					draw_rect(Rect2(x + k * (sw - 8) / 4.0, r.position.y + 32, (sw - 8) / 4.0, 8),
-						col if k % 2 == 0 else Color.WHITE)
-				_rounded(Rect2(x, r.position.y + 42, sw - 8, 12), col.darkened(0.3), 3)
+				Art.tinted(cv, "etal", at.call(0.19 + i * 0.31, 0.50), [col, Color("1f9c91"), Color("5a69cf")][i], k, alpha)
 		"jeux":
-			draw_circle(c + Vector2(-34, -4), 12, col)
-			draw_circle(c + Vector2(0, 6), 9, col.lightened(0.3))
-			draw_circle(c + Vector2(30, -6), 14, col.darkened(0.2))
-			_rounded(Rect2(r.position.x + 10, r.end.y - 18, r.size.x - 20, 8), col.darkened(0.3), 4)
+			if z == "surf":
+				Art.sprite(cv, "surf", at.call(0.3, 0.56), white, k)
+				Art.tinted(cv, "presentoir", at.call(0.74, 0.48), col, k, alpha)
+				Art.sprite(cv, "vendeur", at.call(0.52, 0.42), white, k)
+			else:
+				Art.sprite(cv, "jeu_tobo", at.call(0.28, 0.58), white, k)
+				Art.sprite(cv, "jeu_cubes", at.call(0.62, 0.45), white, k)
+				Art.sprite(cv, "ballon", at.call(0.84, 0.72), white, k)
 
 
-## Avion vu de dessus, nez vers le terminal. Dessiné dans un repère tourné
-## (nez sur +x) puis mis à l'échelle de l'aéroport.
+## Avion vu de dessus, nez vers le terminal.
 func _draw_plane(i: int) -> void:
 	var pl: Jet = planes[i]
-	var px: float = plane_x[i]
-	var s := plane_scale
 	if pl.state == JetState.AWAY:
 		return
-	draw_set_transform(Vector2(px, pl.y), PI * 0.5, Vector2(s, s))
-	var body := Color("fbfbfd")
-	var shade := Color("d9dee6")
-	# Ailes
-	draw_colored_polygon(PackedVector2Array([Vector2(10, -6), Vector2(-40, -92), Vector2(-62, -92), Vector2(-30, -6)]), shade)
-	draw_colored_polygon(PackedVector2Array([Vector2(10, 6), Vector2(-40, 92), Vector2(-62, 92), Vector2(-30, 6)]), shade)
-	# Moteurs
-	_rounded(Rect2(-34, -58, 28, 12), Color("aab3c0"), 5)
-	_rounded(Rect2(-34, 46, 28, 12), Color("aab3c0"), 5)
-	# Empennage
-	draw_colored_polygon(PackedVector2Array([Vector2(-118, -4), Vector2(-140, -34), Vector2(-150, -34), Vector2(-140, -4)]), accent)
-	draw_colored_polygon(PackedVector2Array([Vector2(-118, 4), Vector2(-140, 34), Vector2(-150, 34), Vector2(-140, 4)]), accent)
-	# Fuselage
-	_rounded(Rect2(-150, -16, 270, 32), body, 16)
-	draw_circle(Vector2(108, 0), 7, Color("3a4a5e"))
-	# Sièges occupés (vue "radar" de la cabine)
-	var n := pl.seats
-	var per_row := int(ceil(n / 2.0))
-	for k in n:
-		var col := k % per_row
-		var row := int(k / per_row)
-		var sx := -120 + col * (200.0 / maxf(per_row, 1))
-		var sy := -10 + row * 14
-		draw_rect(Rect2(sx, sy, 6, 6), C_TEAL if k < pl.onboard else Color("e3e7ee"))
-	draw_set_transform(Vector2.ZERO)
+	var s := plane_scale
+	var at := Vector2(plane_x[i], pl.y)
+	var livery: Color = [accent, Color("1f9c91"), Color("5a69cf"), Color("e29a1f")][i % 4]
+	Art.sprite(cv, "avion_o", at, Color.WHITE, s)
+	Art.sprite(cv, "avion_b", at, Color.WHITE, s)
+	Art.sprite(cv, "avion_t", at, livery, s)
+	# Hublots : ils s'allument à mesure que la cabine se remplit.
+	var lit := int(round(20.0 * pl.onboard / maxf(pl.seats, 1)))
+	for k in 20:
+		var hy := 48.0 - int(k / 2) * 14.0
+		var hx := -12.0 if k % 2 == 0 else 12.0
+		cv.draw_rect(Rect2(at + Vector2(hx - 2.0, hy) * s, Vector2(4, 6.5) * s), Color("ffb52e") if k < lit else Color("6b87a8"))
 	# Passerelle télescopique quand l'avion est à quai
 	if pl.state == JetState.DOCKED:
 		var door := _door(i)
 		var gx: float = gate_x[i]
-		var jw := Color("c9ced6")
-		draw_rect(Rect2(gx - 9, door.y - 9, 18, terminal_rect.position.y - door.y + 9), jw)
-		draw_rect(Rect2(px + 12.0 * s, door.y - 9, gx - px - 12.0 * s, 18), jw)
+		var left := at.x + 13.0 * s
+		var h := terminal_rect.position.y - 6.0 - door.y
+		Art.box(cv, Rect2(gx - 5, door.y - 4, 19, h + 9), Color(0.05, 0.09, 0.15, 0.22), 5)
+		Art.box(cv, Rect2(left, door.y - 9, gx - left + 9, 18), Color("d5dde8"), 4)
+		Art.box(cv, Rect2(gx - 9, door.y - 9, 18, h + 9), Color("e6ebf2"), 4)
+		cv.draw_rect(Rect2(left, door.y - 9, 4, 18), Color("8796ab"))
+		var wy := door.y + 9.0
+		while wy < door.y + h - 14.0:
+			Art.box(cv, Rect2(gx - 5.5, wy, 11, 6), Color("9db7cf"), 2)
+			wy += 11.0
 		if pl.delayed:
-			draw_rect(Rect2(gx - 9, door.y - 9, 18, 18), C_CORAL)
+			Art.box(cv, Rect2(gx - 9, door.y - 9, 18, 18), C_CORAL, 4)
+			Art.sprite(cv, "ic_alerte", Vector2(gx, door.y), Color.WHITE, 0.5)
 
 
 func _draw_pax(p: Pax) -> void:
-	# Petit rebond quand le passager marche.
-	var bob := Vector2(0, -absf(sin(p.phase)) * 2.0) if not p.path.is_empty() else Vector2.ZERO
-	draw_circle(p.pos + Vector2(0, 2), 7, Color(0, 0, 0, 0.18))
-	draw_circle(p.pos + bob, 7, p.color)
-	draw_circle(p.pos + bob + Vector2(0, -2), 3, Color(1, 1, 1, 0.75))
+	var walking := not p.path.is_empty()
+	var pose := "_f0"
+	if p.state == P.SEATED and not walking:
+		pose = "_s"
+	else:
+		# De dos en montant et devant les guichets, de face sinon.
+		var back := p.state == P.QUEUED or p.state == P.TO_DESK or p.state == P.SERVED
+		if walking:
+			var d: Vector2 = p.path[0] - p.pos
+			back = d.y < -1.0 and absf(d.y) > absf(d.x) * 0.6
+		var f := 0
+		if walking:
+			var s := sin(p.phase)
+			f = 1 if s > 0.35 else (2 if s < -0.35 else 0)
+		pose = ("_b" if back else "_f") + str(f)
+	var at := p.pos + Vector2(0, -4)
+	if walking:
+		at.y -= absf(sin(p.phase)) * 1.5
 	if p.arriving:
-		draw_rect(Rect2(p.pos.x + 5, p.pos.y + bob.y - 1, 6, 7), Color("6b4a32"))
+		Art.sprite(cv, "valise2", at + Vector2(10, 5))
+	elif p.look % 3 == 0 and pose != "_s" and p.state != P.SHOPPING:
+		Art.sprite(cv, "valise", at + Vector2(10, 5))
+	Art.sprite(cv, PAX_LOOKS[p.look] + pose, at)
 
 
 ## Bulle à toucher : anneau qui pulse, cercle du temps restant et légende.
@@ -1280,26 +1390,12 @@ func _draw_event(e: Dictionary) -> void:
 	var t: float = e["t"]
 	var kind: String = e["kind"]
 	var r := GameData.EVENT_RADIUS
-	var col: Color = {"vip": Color("f2b632"), "retard": C_CORAL, "bagage": Color("8a5a3a")}[kind]
+	var col: Color = {"vip": Color("f2b632"), "retard": C_CORAL, "bagage": Color("a5673a")}[kind]
 	var pulse := 1.0 + 0.08 * sin(t * 7.0)
-	draw_circle(pos + Vector2(0, 3), r * pulse, Color(0, 0, 0, 0.2))
-	draw_circle(pos, r * pulse, Color.WHITE)
+	cv.draw_circle(pos + Vector2(2, 5), r * pulse, Color(0.1, 0.08, 0.05, 0.25), true, -1.0, true)
+	cv.draw_circle(pos, r * pulse, Color.WHITE, true, -1.0, true)
+	cv.draw_circle(pos, r * 0.72, col, true, -1.0, true)
 	var left := 1.0 - t / GameData.EVENT_TTL
-	draw_arc(pos, r * pulse - 3, -PI * 0.5, -PI * 0.5 + TAU * left, 32, col, 5, true)
-	match kind:
-		"vip":
-			draw_circle(pos, r * 0.62, col)
-			_label(pos, "VIP", 17, Color.WHITE, true)
-		"retard":
-			draw_circle(pos, r * 0.62, col)
-			_label(pos, "!", 26, Color.WHITE, true)
-		"bagage":
-			draw_arc(pos + Vector2(0, -9), 6, PI, TAU, 12, col, 3)
-			_rounded(Rect2(pos.x - 13, pos.y - 8, 26, 20), col, 4)
-			draw_rect(Rect2(pos.x - 13, pos.y + 1, 26, 3), col.lightened(0.4))
-	var caption: String = GameData.EVENTS[kind]["name"]
-	var fs := 15
-	var sz := _font.get_string_size(caption, HORIZONTAL_ALIGNMENT_LEFT, -1, fs)
-	var cp := pos + Vector2(0, r + 14)
-	_rounded(Rect2(cp.x - sz.x * 0.5 - 8, cp.y - 11, sz.x + 16, 22), Color(col, 0.95), 11)
-	_label(cp, caption, fs, Color.WHITE, true)
+	cv.draw_arc(pos, r * pulse - 3, -PI * 0.5, -PI * 0.5 + TAU * left, 32, C_CORAL if kind == "vip" else col, 5, true)
+	Art.sprite(cv, {"vip": "ic_couronne", "retard": "ic_alerte", "bagage": "ic_valise"}[kind], pos, Color.WHITE, 1.15)
+	Art.plate(cv, pos + Vector2(0, r + 14), GameData.EVENTS[kind]["name"], col.darkened(0.12))

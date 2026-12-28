@@ -2,7 +2,24 @@
 
 Jeu mobile Android de gestion d'aéroport en mode « idle ». Les passagers descendent du bus, passent l'enregistrement puis la sûreté, s'arrêtent parfois au café, à la boutique ou au salon VIP, puis attendent en salle d'embarquement avant de monter dans l'avion. Chaque décollage rapporte des pièces, qu'on réinvestit pour accélérer le terminal, agrandir les avions et ouvrir de nouvelles lignes.
 
-Prototype 0.1 réalisé avec **Godot 4.8** (GDScript). Tous les graphismes sont dessinés en code : il n'y a encore aucun fichier d'image.
+Prototype 0.1 réalisé avec **Godot 4.8** (GDScript).
+
+| Marrakech | Séoul (plan libre) | Lignes |
+|---|---|---|
+| ![Marrakech](docs/home.png) | ![Séoul](docs/plan-libre.png) | ![Lignes](docs/routes.png) |
+
+## Style visuel
+
+Le style s'appelle « Relief doux » : vue de dessus, ombres douces, murs en relief, vrais personnages et icônes. Chaque aéroport a son sol, ses murs, sa moquette et ses arbres (`THEMES` dans `scripts/art.gd`).
+
+Les images (`assets/`) et le fichier `scripts/art_atlas.gd` sont générés à partir de dessins SVG. Pour en modifier une, changer son dessin dans `tools/art/gen_art.js`, puis lancer :
+
+```bash
+npm install --no-save playwright && npx playwright install chromium   # la première fois
+node tools/art/gen_art.js
+```
+
+La police est Nunito (licence libre OFL, voir `assets/fonts/OFL.txt`).
 
 ## Ce qui marche déjà
 
@@ -63,11 +80,12 @@ Le mode capture ne modifie pas la sauvegarde.
 | `scripts/game_state.gd` | Singleton `Game` : monnaies, achats, multiplicateurs, sauvegarde, hors ligne |
 | `scripts/airport_view.gd` | Simulation des passagers et des avions, et dessin du terminal |
 | `scripts/build_view.gd` | Terminal en plan libre : grille, pose des éléments, chemins des passagers |
+| `scripts/art.gd` | Style visuel : images, sols, police, couleurs de chaque aéroport |
 | `scripts/map_view.gd` | Carte des lignes |
 | `scripts/main.gd` | Interface (barre du haut, panneau d'améliorations, navigation) |
 
 ## Pistes pour la suite
 
-- Remplacer le dessin en code par de vrais sprites, et ajouter sons et musique.
+- Ajouter sons et musique, et un cycle jour/nuit.
 - Brancher les publicités récompensées (boost ×2, gains hors ligne doublés) et les achats intégrés de gemmes.
 - Ajouter un tutoriel, des objectifs et des succès.
