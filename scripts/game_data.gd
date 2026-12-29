@@ -12,26 +12,26 @@ const START_GEMS := 10
 ## gates: nombre maximal de portes ; seat_bonus: sièges en plus sur les avions de la ligne ;
 ## plane_scale: taille des avions ; passport: contrôle des passeports (vols internationaux) ;
 ## mirror: plan inversé (commerces à droite) ; zones: les 3 zones commerciales du terminal ;
-## floor/accent: couleurs du terminal.
+## accent: couleur principale du terminal (le reste de l'ambiance est dans art.gd, THEMES).
 const AIRPORTS := [
 	{"id": "lyon", "name": "Lyon", "map": Vector2(0.42, 0.20), "open_cost": 0.0, "mult": 1.0, "cost_mult": 1.0, "gems": 0,
 		"gates": 2, "seat_bonus": 0, "plane_scale": 0.62, "passport": false, "mirror": false,
-		"zones": ["cafe", "boutique", "salon"], "floor": Color("f6f1e7"), "accent": Color("ff7a59")},
+		"zones": ["cafe", "boutique", "salon"], "accent": Color("ff7a59")},
 	{"id": "lisbonne", "name": "Lisbonne", "map": Vector2(0.16, 0.40), "open_cost": 120000.0, "mult": 9.0, "cost_mult": 12.0, "gems": 15,
 		"gates": 3, "seat_bonus": 2, "plane_scale": 0.66, "passport": true, "mirror": true,
-		"zones": ["pastelaria", "librairie", "salon"], "floor": Color("eef4f8"), "accent": Color("2f7fd1")},
+		"zones": ["pastelaria", "librairie", "salon"], "accent": Color("2f7fd1")},
 	{"id": "marrakech", "name": "Marrakech", "map": Vector2(0.40, 0.60), "open_cost": 1.0e7, "mult": 80.0, "cost_mult": 140.0, "gems": 20,
 		"gates": 4, "seat_bonus": 4, "plane_scale": 0.68, "passport": true, "mirror": false,
-		"zones": ["the", "souk", "salon"], "floor": Color("f7ebdc"), "accent": Color("c8553d")},
+		"zones": ["the", "souk", "salon"], "accent": Color("c8553d")},
 	{"id": "montreal", "name": "Montréal", "map": Vector2(0.16, 0.84), "open_cost": 8.0e8, "mult": 700.0, "cost_mult": 1600.0, "gems": 25,
 		"gates": 4, "seat_bonus": 6, "plane_scale": 0.70, "passport": true, "mirror": true,
-		"zones": ["cafe", "jeux", "salon"], "floor": Color("f1f3f5"), "accent": Color("d64545")},
+		"zones": ["cafe", "jeux", "salon"], "accent": Color("d64545")},
 	{"id": "seoul", "name": "Séoul", "map": Vector2(0.74, 0.74), "open_cost": 4.0e10, "mult": 6500.0, "cost_mult": 20000.0, "gems": 30,
 		"gates": 4, "seat_bonus": 8, "plane_scale": 0.72, "passport": true, "mirror": false,
-		"zones": ["restauration", "duty_free", "spa"], "floor": Color("f2f0f7"), "accent": Color("6c5ce7")},
+		"zones": ["restauration", "duty_free", "spa"], "accent": Color("6c5ce7")},
 	{"id": "sydney", "name": "Sydney", "map": Vector2(0.80, 0.34), "open_cost": 2.5e12, "mult": 60000.0, "cost_mult": 250000.0, "gems": 40,
 		"gates": 4, "seat_bonus": 10, "plane_scale": 0.74, "passport": true, "mirror": true,
-		"zones": ["bar", "surf", "spa"], "floor": Color("f4f1e6"), "accent": Color("f29f05")},
+		"zones": ["bar", "surf", "spa"], "accent": Color("f29f05")},
 ]
 
 ## Améliorations par aéroport. tab: onglet du panneau d'améliorations.
@@ -296,11 +296,11 @@ static func upgrade_label(key: String, lv: int) -> String:
 	var nxt := upgrade_value(key, lv + 1)
 	match key:
 		"walk":
-			return "%d → %d px/s" % [roundi(now), roundi(nxt)]
+			return "vitesse %d → %d" % [roundi(now), roundi(nxt)]
 		"desk_speed":
 			return "%.2fs → %.2fs" % [now, nxt]
 		"desks":
-			return "%d+%d → %d+%d" % [checkin_desks(lv), security_lanes(lv), checkin_desks(lv + 1), security_lanes(lv + 1)]
+			return "%d+%d → %d+%d postes" % [checkin_desks(lv), security_lanes(lv), checkin_desks(lv + 1), security_lanes(lv + 1)]
 		"ticket":
 			return "×%.2f → ×%.2f" % [now / 5.0, nxt / 5.0]
 		"seats":
@@ -314,7 +314,7 @@ static func upgrade_label(key: String, lv: int) -> String:
 		"gates":
 			return "%d → %d portes" % [roundi(now), roundi(nxt)]
 		"shuttle":
-			return "%d → %d voyageurs/min" % [roundi(now), roundi(nxt)]
+			return "%d → %d pers./min" % [roundi(now), roundi(nxt)]
 		"arr_bays", "dep_bays":
 			return "%d → %d places" % [roundi(now), roundi(nxt)]
 	return ""

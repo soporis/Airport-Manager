@@ -308,8 +308,8 @@ func _geometry(o: Dictionary) -> void:
 				var per := int(n / 2)
 				for row in 2:
 					for c in per:
-						seats.append(Vector2(r.position.x + 18.0 + c * (r.size.x - 36.0) / maxf(1, per - 1),
-							r.position.y + 30.0 + row * 24.0))
+						seats.append(Vector2(r.position.x + 20.0 + c * (r.size.x - 40.0) / maxf(1, per - 1),
+							r.position.y + 30.0 + row * clampf(r.size.y * 0.33, 24.0, 40.0)))
 				o["seats"] = seats
 		_:
 			o["rect"] = Rect2(gorig + Vector2(at) * csv, Vector2(sz) * csv)
@@ -374,7 +374,7 @@ func _apply_layout() -> void:
 				zone_slots[o["k"]] = [null, null, null, null]
 	_reroute_all()
 	_compute_corridors()
-	queue_redraw()
+	_redraw_background()
 
 
 func _orphan(p: Pax, need: String) -> void:
@@ -505,7 +505,7 @@ func _compute_corridors() -> void:
 			var st := cells[_idx(c)]
 			if st == Cell.FREE or st == Cell.WALK:
 				astar.set_point_weight_scale(c, 1.0 if corridor.has(c) or y == 0 else OFF_CORRIDOR_WEIGHT)
-	queue_redraw()
+	_redraw_background()
 
 
 ## Paires (départ, arrivée) : chaque départ vers l'arrivée la plus proche, et chaque
@@ -592,7 +592,7 @@ func _spot(o: Dictionary, i: int) -> Vector2:
 	var col := i % 3
 	if row % 2 == 1:
 		col = 2 - col
-	return Vector2(r.get_center().x + (col - 1) * 16.0, r.end.y + 24.0 + row * minf(15.0, (ch * 3.0 - 30.0) / 3.0))
+	return Vector2(r.get_center().x + (col - 1) * 17.0, r.end.y + 24.0 + row * minf(15.0, (ch * 3.0 - 30.0) / 3.0))
 
 
 # --- Simulation ------------------------------------------------------------
@@ -840,7 +840,7 @@ func set_edit_mode(on: bool) -> void:
 	if not on:
 		cancel_edit()
 	_update_bar()
-	queue_redraw()
+	_redraw_background()
 
 
 func _ghost_kind() -> String:
@@ -1040,7 +1040,7 @@ func _update_bar() -> void:
 				b.disabled = not _ghost_ok() or (placing != "" and Game.coins < Game.build_cost(placing))
 	bar.reset_size()
 	bar.position = Vector2((size.x - bar.size.x) * 0.5, road_y + 14.0)
-	queue_redraw()
+	_redraw_background()
 
 
 # --- Dessin ----------------------------------------------------------------
@@ -1048,30 +1048,32 @@ func _update_bar() -> void:
 func _draw_interior() -> void:
 	_draw_corridors()
 	if edit_mode:
-		var line := Color(0, 0, 0, 0.05)
+		var line := Color(0, 0, 0, 0.07)
 		for x in GameData.GRID_COLS + 1:
-			draw_line(gorig + Vector2(x * cs, 0), gorig + Vector2(x * cs, ch * GameData.GRID_ROWS), line, 1.0)
+			cv.draw_line(gorig + Vector2(x * cs, 0), gorig + Vector2(x * cs, ch * GameData.GRID_ROWS), line, 1.0)
 		for y in GameData.GRID_ROWS + 1:
-			draw_line(gorig + Vector2(0, y * ch), gorig + Vector2(cs * GameData.GRID_COLS, y * ch), line, 1.0)
+			cv.draw_line(gorig + Vector2(0, y * ch), gorig + Vector2(cs * GameData.GRID_COLS, y * ch), line, 1.0)
 		for c in [ent_cell, exit_cell]:
-			draw_rect(Rect2(gorig + Vector2(c.x - 1, c.y - 1) * csv, Vector2(2, 2) * csv), Color(accent, 0.12))
-	for o in objs:
-		if o == moving:
-			continue
+			cv.draw_rect(Rect2(gorig + Vector2(c.x - 1, c.y - 1) * csv, Vector2(2, 2) * csv), Color(accent, 0.16))
+	# Du fond vers l'avant, pour que les éléments se recouvrent correctement.
+	var sorted := objs.filter(func(o): return o != moving)
+	sorted.sort_custom(func(a, b): return a["rect"].end.y < b["rect"].end.y)
+	for o in sorted:
 		_draw_obj(o, 1.0)
 	if selected != null:
 		var r: Rect2 = selected["rect"]
 		if selected["type"] == "desk":
 			r = r.grow_individual(0, ch, 0, ch * 3.0)
-		draw_rect(r.grow(3), accent, false, 3.0)
+		cv.draw_rect(r.grow(3), Color.WHITE, false, 6.0)
+		cv.draw_rect(r.grow(3), accent, false, 3.0)
 
 
-## Couloirs au sol : bande plus foncée, bords marqués et pointillés au centre.
+## Couloirs au sol : tapis de circulation, bords marqués et chevrons au centre.
 func _draw_corridors() -> void:
-	var fill := floor_color.darkened(0.07)
-	var edge := floor_color.darkened(0.16)
+	var fill := Color(wall.darkened(0.12), 0.32)
+	var edge := Color(wall.darkened(0.28), 0.55)
 	for c in corridor:
-		draw_rect(Rect2(gorig + Vector2(c) * csv, csv), fill)
+		cv.draw_rect(Rect2(gorig + Vector2(c) * csv, csv), fill)
 	for c in corridor:
 		var r := Rect2(gorig + Vector2(c) * csv, csv)
 		var dirs := [[Vector2i.LEFT, r.position, Vector2(r.position.x, r.end.y)],
@@ -1082,9 +1084,9 @@ func _draw_corridors() -> void:
 			var n: Vector2i = c + d[0]
 			# Bord du couloir là où il ne continue pas (sauf contre l'allée des portes).
 			if not corridor.has(n) and _in_grid(n) and not (n.y == 0 and c.y <= 1):
-				draw_line(d[1], d[2], edge, 2.0)
-	# Flèches discrètes au centre des couloirs droits.
-	var dash := Color(1, 1, 1, 0.75)
+				cv.draw_line(d[1], d[2], edge, 2.0)
+	# Pointillés discrets au centre des couloirs droits.
+	var dash := Color(1, 1, 1, 0.8)
 	for c in corridor:
 		var h: bool = corridor.has(c + Vector2i.LEFT) and corridor.has(c + Vector2i.RIGHT) \
 			and not corridor.has(c + Vector2i.UP) and not corridor.has(c + Vector2i.DOWN)
@@ -1092,9 +1094,15 @@ func _draw_corridors() -> void:
 			and not corridor.has(c + Vector2i.LEFT) and not corridor.has(c + Vector2i.RIGHT)
 		var p := cell_center(c)
 		if h:
-			draw_line(p - Vector2(cs * 0.25, 0), p + Vector2(cs * 0.25, 0), dash, 2.0)
+			cv.draw_line(p - Vector2(cs * 0.2, 0), p + Vector2(cs * 0.2, 0), dash, 2.5)
 		elif v:
-			draw_line(p - Vector2(0, ch * 0.25), p + Vector2(0, ch * 0.25), dash, 2.0)
+			cv.draw_line(p - Vector2(0, ch * 0.2), p + Vector2(0, ch * 0.2), dash, 2.5)
+
+
+func _draw_above_pax() -> void:
+	for o in objs:
+		if o["k"] == "security" and o != moving:
+			Art.sprite(cv, "portique_h", o["rect"].get_center() + Vector2(0, -12), Color.WHITE, 0.86)
 
 
 func _draw_overlay() -> void:
@@ -1104,12 +1112,14 @@ func _draw_overlay() -> void:
 		for fc in footprint(k, ghost):
 			var c: Vector2i = fc[0]
 			if _in_grid(c):
-				draw_rect(Rect2(gorig + Vector2(c) * csv, csv).grow(-1), col)
+				cv.draw_rect(Rect2(gorig + Vector2(c) * csv, csv).grow(-1), col)
 		var tmp := {"k": k, "type": _type(k), "cell": ghost}
 		_geometry(tmp)
 		_draw_obj(tmp, 0.75)
+		if k == "security":
+			Art.sprite(cv, "portique_h", tmp["rect"].get_center() + Vector2(0, -12), Color(1, 1, 1, 0.75), 0.86)
 	elif edit_mode and selected == null:
-		_pill(Vector2(size.x * 0.5, gorig.y - 2), "Touchez un élément pour le déplacer ou le vendre", C_WALL)
+		Art.plate(cv, Vector2(size.x * 0.5, terminal_rect.position.y + 20), "Touchez un élément pour le déplacer ou le vendre", C_WALL)
 
 
 func _draw_obj(o: Dictionary, alpha: float) -> void:
@@ -1119,84 +1129,44 @@ func _draw_obj(o: Dictionary, alpha: float) -> void:
 		"desk":
 			_draw_desk(o, alpha)
 		"room":
-			_rounded(r.grow(-2), Color(C_ZONE, alpha), 8)
-			_label(r.position + Vector2(8, 17), "Embarquement", 14, Color("7a6f60", alpha))
+			Art.room(cv, r.grow(-1), wall, "moquette", hall_color, alpha)
+			_door_gap(o, "moquette", hall_color, alpha)
 			for s in o["seats"]:
-				_rounded(Rect2(s.x - 8, s.y - 7, 16, 14), Color(Color("c9bfae"), alpha), 4)
-			_door_gap(o)
+				Art.tinted(cv, "siege", s + Vector2(0, 2), seat_color, 0.88, alpha)
+			Art.tag(cv, r.position + Vector2(3, -4), "Embarquement", 12, alpha)
 		"zone":
-			var def: Dictionary = GameData.ZONES[k]
-			_rounded(r.grow(-2), Color(C_ZONE, alpha), 8)
-			_label(r.position + Vector2(8, 17), def["name"], 14, Color("7a6f60", alpha))
-			_draw_small_zone_art(r, def["style"], Color(def["color"], alpha))
-			_door_gap(o)
+			_draw_zone_room(r.grow(-1), k, alpha)
+			_door_gap(o, _zone_floor(k)[0], _zone_floor(k)[1], alpha)
+			Art.tag(cv, r.position + Vector2(3, -4), GameData.ZONES[k]["name"], 12, alpha)
 		_:
-			var c := r.get_center()
-			_rounded(Rect2(c.x - 7, c.y + 2, 14, 10), Color(Color("b07a4f"), alpha), 3)
-			draw_circle(c + Vector2(-5, -3), 7, Color(Color("4caf6e"), alpha))
-			draw_circle(c + Vector2(5, -4), 7, Color(Color("3d9a5c"), alpha))
-			draw_circle(c + Vector2(0, -9), 6, Color(Color("5cc27c"), alpha))
+			Art.sprite(cv, "plante", r.get_center() + Vector2(0, 2), Color(1, 1, 1, alpha), 0.95)
 
 
-func _door_gap(o: Dictionary) -> void:
+func _door_gap(o: Dictionary, floor_name: String, mod: Color, alpha: float) -> void:
 	var d: Vector2 = o["door"]
-	draw_rect(Rect2(d.x - 12, d.y - 6, 24, 6), floor_color)
+	Art.sol(cv, floor_name, Rect2(d.x - 14, d.y - 6, 28, 8), Color(mod, alpha))
 
 
 func _draw_desk(o: Dictionary, alpha: float) -> void:
 	var r: Rect2 = o["rect"]
 	var k: String = o["k"]
 	var lane := Rect2(r.position.x, r.end.y, r.size.x, ch * 3.0)
-	var post := Color(Color("9aa6b8"), alpha)
-	# Cordons de la file d'attente.
-	draw_line(lane.position + Vector2(4, 6), Vector2(lane.position.x + 4, lane.end.y - 4), Color(post, 0.5 * alpha), 2.0)
-	draw_line(Vector2(lane.end.x - 4, lane.position.y + 6), lane.end - Vector2(4, 4), Color(post, 0.5 * alpha), 2.0)
-	var cx := r.get_center().x
-	var y := r.get_center().y
+	# Tapis et cordons de la file d'attente.
+	Art.box(cv, lane.grow_individual(-2, -4, -2, -2), Color(wall.darkened(0.1), 0.22 * alpha), 6)
+	for x in [lane.position.x + 2, lane.end.x - 2]:
+		cv.draw_line(Vector2(x, lane.position.y + 8), Vector2(x, lane.end.y - 6), Color(Color("b83f2b"), 0.85 * alpha), 2.5)
+		for fy in [0.0, 0.5, 1.0]:
+			var p := Vector2(x, lerpf(lane.position.y + 8, lane.end.y - 6, fy))
+			Art.box(cv, Rect2(p - Vector2(3, 3), Vector2(6, 6)), Color(Color("d8a63f"), alpha), 3)
+	var c := r.get_center()
 	match k:
 		"security":
-			var col := Color(Color("6c7ce0"), alpha)
-			draw_rect(Rect2(cx - 24, y - 14, 9, 28), post)
-			draw_rect(Rect2(cx + 15, y - 14, 9, 28), post)
-			draw_rect(Rect2(cx - 24, y - 17, 48, 6), col)
-			draw_circle(Vector2(cx + 34, y - 4), 6, Color(C_WALL, alpha))
+			Art.sprite(cv, "portique", c + Vector2(0, 0), Color(1, 1, 1, alpha), 0.86)
 		_:
-			var col := Color(C_TEAL if k == "checkin" else accent, alpha)
-			var lx := cx - cs * 0.5
-			if k == "checkin":
-				_rounded(Rect2(lx - 13, y - 6, 26, 14), col, 4)
-			else:
-				_rounded(Rect2(lx - 12, y - 11, 24, 20), col, 5)
-			draw_circle(Vector2(lx, y - 12), 6, Color(C_WALL, alpha))
-			draw_rect(Rect2(cx + 2, y - 10, 3, 20), post)
-			draw_rect(Rect2(cx + cs - 5, y - 10, 3, 20), post)
+			_counter(c + Vector2(-cs * 0.5 + 1, 0), C_TEAL if k == "checkin" else accent, "comptoir_s", "agent" if k == "checkin" else "agent2", 0.92, alpha)
+			Art.sprite(cv, "poteau", c + Vector2(4, 4), Color(1, 1, 1, alpha), 0.75)
+			Art.sprite(cv, "poteau", c + Vector2(cs - 3, 4), Color(1, 1, 1, alpha), 0.75)
 	if edit_mode or alpha < 1.0:
-		_label(Vector2(cx, lane.end.y - 8), GameData.BUILD_ITEMS[k]["short"], 12, Color(Color("7a6f60"), alpha), true)
-
-
-## Dessin des commerces à l'échelle des salles de la grille.
-func _draw_small_zone_art(r: Rect2, style: String, col: Color) -> void:
-	var c := r.get_center() + Vector2(0, 6)
-	match style:
-		"tables":
-			draw_circle(c + Vector2(-22, 0), 10, col)
-			draw_circle(c + Vector2(22, 0), 10, col)
-			_rounded(Rect2(r.position.x + 8, r.end.y - 16, r.size.x - 16, 8), col.darkened(0.3), 3)
-		"rayons":
-			for i in 3:
-				_rounded(Rect2(r.position.x + 10 + i * (r.size.x - 20) / 3.0, r.position.y + 26, (r.size.x - 20) / 3.0 - 6, 8), col, 3)
-			_rounded(Rect2(c.x - 18, r.end.y - 20, 36, 10), col.darkened(0.25), 3)
-		"fauteuils":
-			_rounded(Rect2(c.x - 40, c.y - 8, 30, 20), col, 6)
-			_rounded(Rect2(c.x + 10, c.y - 8, 30, 20), col, 6)
-		"etals":
-			var sw := (r.size.x - 20) / 3.0
-			for i in 3:
-				var x := r.position.x + 10 + i * sw
-				for k in 3:
-					draw_rect(Rect2(x + k * (sw - 6) / 3.0, r.position.y + 26, (sw - 6) / 3.0, 6), col if k % 2 == 0 else Color.WHITE)
-				_rounded(Rect2(x, r.position.y + 32, sw - 6, 9), col.darkened(0.3), 3)
-		"jeux":
-			draw_circle(c + Vector2(-26, -2), 9, col)
-			draw_circle(c + Vector2(0, 6), 7, col.lightened(0.3))
-			draw_circle(c + Vector2(24, -4), 10, col.darkened(0.2))
+		var s: String = GameData.BUILD_ITEMS[k]["short"]
+		var tw := Art.text_w(s, 11) + 16.0
+		Art.tag(cv, Vector2(clampf(c.x - tw * 0.5, terminal_rect.position.x, terminal_rect.end.x - tw), lane.end.y - 14), s, 11, alpha)

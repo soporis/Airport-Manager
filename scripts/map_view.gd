@@ -2,21 +2,16 @@ class_name MapView
 extends Control
 ## Carte des lignes : aéroports reliés en chaîne, sélection au toucher.
 
+const CARTE: Texture2D = preload("res://assets/carte.png")
+
 signal selected(id: String)
 
 var selected_id := "lyon"
 var _t := 0.0
-var _font: Font
-var _islands: Array = []
 
 
 func _ready() -> void:
-	_font = ThemeDB.fallback_font
 	Game.changed.connect(queue_redraw)
-	var rng := RandomNumberGenerator.new()
-	rng.seed = 4242
-	for i in 26:
-		_islands.append([Vector2(rng.randf(), rng.randf()), rng.randf_range(0.04, 0.11)])
 
 
 func _process(delta: float) -> void:
@@ -46,19 +41,13 @@ func _gui_input(event: InputEvent) -> void:
 
 
 func _draw() -> void:
-	draw_rect(Rect2(Vector2.ZERO, size), Color("bfe6ef"))
-	# Îlots décoratifs
-	for isl in _islands:
-		var c := Vector2(isl[0].x * size.x, isl[0].y * size.y)
-		var r: float = isl[1] * size.x
-		draw_circle(c, r, Color("d9efd2"))
-		draw_circle(c + Vector2(r * 0.4, r * 0.2), r * 0.7, Color("cbe8c3"))
+	# Fond : mer et îles, une par aéroport (l'image suit les mêmes positions que _pos).
+	draw_texture_rect(CARTE, Rect2(Vector2.ZERO, size), false)
 	# Lignes
 	for i in range(1, GameData.AIRPORTS.size()):
 		var a: Vector2 = _pos(GameData.AIRPORTS[i - 1]["id"])
 		var b: Vector2 = _pos(GameData.AIRPORTS[i]["id"])
-		var open := Game.is_open(GameData.AIRPORTS[i]["id"])
-		_arc(a, b, Color("1fb5a8") if open else Color(0.2, 0.3, 0.4, 0.45), open)
+		_route_line(a, b, Game.is_open(GameData.AIRPORTS[i]["id"]))
 	# Aéroports
 	for a in GameData.AIRPORTS:
 		var id: String = a["id"]
@@ -66,37 +55,42 @@ func _draw() -> void:
 		var open := Game.is_open(id)
 		var cur := id == Game.current_airport
 		if id == selected_id:
-			draw_circle(p, 34 + sin(_t * 4.0) * 3.0, Color(1, 0.48, 0.35, 0.35))
-		draw_circle(p, 26, Color.WHITE)
-		draw_circle(p, 21, Color("1fb5a8") if open else Color("9aa6b8"))
-		if cur:
-			draw_circle(p, 9, Color("ffd27d"))
-		elif not open:
-			draw_arc(p + Vector2(0, -4), 6, PI, TAU, 12, Color.WHITE, 3)
-			draw_rect(Rect2(p.x - 8, p.y - 3, 16, 12), Color.WHITE)
-		_text(p + Vector2(0, 48), a["name"], 22, Color("2d3a4a"))
+			draw_circle(p, 38 + sin(_t * 4.0) * 3.0, Color(1, 0.48, 0.35, 0.4), true, -1.0, true)
+		Art.sprite(self, "repere_ici" if cur else ("repere_ouvert" if open else "repere_ferme"), p, Color.WHITE, 1.08)
+		_pill(p + Vector2(0, 50), a["name"], 21, Art.INK, Color.WHITE)
 		if not open:
-			_text(p + Vector2(0, 72), GameData.fmt(a["open_cost"]), 18, Color("b4691f"))
+			_pill(p + Vector2(0, 78), GameData.fmt(a["open_cost"]), 17, Color.WHITE, Color("3a4a60"), "ic_piece")
 		elif cur:
-			_text(p + Vector2(0, 72), "ICI", 18, Color("1fb5a8"))
+			_pill(p + Vector2(0, 78), "Vous êtes ici", 15, Color.WHITE, Color("ff7a59"))
 
 
-func _text(p: Vector2, s: String, fs: int, c: Color) -> void:
-	var sz := _font.get_string_size(s, HORIZONTAL_ALIGNMENT_LEFT, -1, fs)
-	var r := Rect2(p.x - sz.x * 0.5 - 8, p.y - fs, sz.x + 16, fs + 8)
-	var sb := StyleBoxFlat.new()
-	sb.bg_color = Color(1, 1, 1, 0.85)
-	sb.set_corner_radius_all(8)
-	draw_style_box(sb, r)
-	draw_string(_font, Vector2(p.x - sz.x * 0.5, p.y), s, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, c)
+func _pill(c: Vector2, s: String, fs: int, col: Color, bg: Color, icon := "") -> void:
+	var tw := Art.text_w(s, fs)
+	var iw := fs + 6.0 if icon != "" else 0.0
+	var sz := Vector2(tw + iw + 20.0, fs + 9.0)
+	var r := Rect2(c - sz * 0.5, sz)
+	Art.box(self, Rect2(r.position + Vector2(0, 3), sz), Color(0.1, 0.25, 0.35, 0.28), sz.y * 0.5)
+	Art.box(self, r, bg, sz.y * 0.5)
+	if icon != "":
+		Art.sprite(self, icon, Vector2(r.position.x + 10 + fs * 0.5, c.y), Color.WHITE, fs / 24.0)
+	Art.text(self, Vector2(r.position.x + 10 + iw, c.y + fs * 0.35), s, fs, col)
 
 
-func _arc(a: Vector2, b: Vector2, c: Color, animate: bool) -> void:
+func _route_line(a: Vector2, b: Vector2, open: bool) -> void:
 	var mid := (a + b) * 0.5 + (b - a).orthogonal().normalized() * a.distance_to(b) * 0.18
 	var pts := PackedVector2Array()
 	for i in 41:
 		var t := i / 40.0
 		pts.append(a.lerp(mid, t).lerp(mid.lerp(b, t), t))
-	var offset := int(_t * 8.0) % 2 if animate else 0
-	for i in range(offset, pts.size() - 1, 2):
-		draw_line(pts[i], pts[i + 1], c, 4.0, true)
+	for i in range(0, pts.size() - 1, 2):
+		draw_line(pts[i] + Vector2(0, 3), pts[i + 1] + Vector2(0, 3), Color(0.1, 0.25, 0.35, 0.22), 5.0, true)
+		draw_line(pts[i], pts[i + 1], Color.WHITE if open else Color(1, 1, 1, 0.65), 5.0, true)
+	if open:
+		# Un avion fait l'aller sur chaque ligne ouverte.
+		var t := fmod(_t * 0.12, 1.0)
+		var at := a.lerp(mid, t).lerp(mid.lerp(b, t), t)
+		var dir := (mid - a).lerp(b - mid, t)
+		draw_set_transform(at, dir.angle() + PI * 0.5)
+		Art.sprite(self, "ic_aeroport", Vector2(2, 5), Color(0.1, 0.25, 0.35, 0.3), 1.2)
+		Art.sprite(self, "ic_aeroport", Vector2.ZERO, Color("ff7a59"), 1.2)
+		draw_set_transform(Vector2.ZERO)
