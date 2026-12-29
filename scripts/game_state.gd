@@ -6,7 +6,6 @@ signal changed
 signal airport_changed
 signal coins_earned(amount: float)
 
-const SAVE_PATH := "user://save.json"
 const SAVE_VERSION := 1
 
 var coins: float = GameData.START_COINS
@@ -34,6 +33,8 @@ var _arrived_at := 0.0
 var _save_timer := 0.0
 var _passive_acc := 0.0
 var disable_save := false
+## Modifiable par les tests, pour ne pas toucher à la vraie partie.
+var save_path := "user://save.json"
 
 
 func _ready() -> void:
@@ -595,24 +596,49 @@ func claim_offline() -> void:
 	offline_reward = 0.0
 
 
+func _backup_path() -> String:
+	return save_path + ".bak"
+
+
+## Écrit à côté puis remplace : si Android coupe le jeu en pleine écriture (mise à
+## jour, mémoire pleine), la sauvegarde précédente reste intacte.
 func save_game() -> void:
 	if disable_save:
 		return
-	var f := FileAccess.open(SAVE_PATH, FileAccess.WRITE)
-	if f:
-		f.store_string(JSON.stringify(to_dict()))
+	var tmp := save_path + ".tmp"
+	var f := FileAccess.open(tmp, FileAccess.WRITE)
+	if f == null:
+		return
+	f.store_string(JSON.stringify(to_dict()))
+	f.flush()
+	var err := f.get_error()
+	f.close()
+	if err != OK:
+		return
+	# Une sauvegarde abîmée ne doit pas écraser la copie de secours.
+	if not _read_save(save_path).is_empty():
+		DirAccess.rename_absolute(save_path, _backup_path())
+	DirAccess.rename_absolute(tmp, save_path)
 
 
 func load_game() -> void:
-	if not FileAccess.file_exists(SAVE_PATH):
+	var d := _read_save(save_path)
+	if d.is_empty():
+		d = _read_save(_backup_path())
+	if d.is_empty():
 		return
-	var f := FileAccess.open(SAVE_PATH, FileAccess.READ)
-	if f == null:
-		return
-	var parsed = JSON.parse_string(f.get_as_text())
-	if parsed is Dictionary:
-		from_dict(parsed)
-		changed.emit()
+	from_dict(d)
+	changed.emit()
+
+
+## Contenu d'un fichier de sauvegarde, ou {} s'il est absent ou illisible.
+func _read_save(path: String) -> Dictionary:
+	if not FileAccess.file_exists(path):
+		return {}
+	var json := JSON.new()
+	if json.parse(FileAccess.get_file_as_string(path)) != OK or not json.data is Dictionary:
+		return {}
+	return json.data
 
 
 func reset_game() -> void:

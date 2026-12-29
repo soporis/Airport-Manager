@@ -50,6 +50,12 @@ La police est Nunito (licence libre OFL, voir `assets/fonts/OFL.txt`).
 
 La CI GitHub (`.github/workflows/android.yml`) lance d'abord le test de simulation, puis exporte un APK de debug. Pour le récupérer : onglet **Actions** du dépôt, choisir un run, puis télécharger l'artefact `escale-idle-apk`.
 
+### Mises à jour sans perdre sa partie
+
+Android ne garde la partie que si le nouvel APK est signé avec la même clé que celui déjà installé. La CI lit cette clé dans le secret `ANDROID_SIGNING_KEY` du dépôt (*Settings → Secrets and variables → Actions*), au format `motdepasse:keystore PKCS12 en base64`, alias `escaleidle`. Il ne faut jamais la mettre dans le dépôt, et il faut en garder une copie : si elle est perdue, il faudra désinstaller le jeu pour changer de clé.
+
+Sans ce secret, l'artefact s'appelle `escale-idle-apk-cle-temporaire` : il sert à essayer le jeu, mais ne peut ni mettre à jour une version installée, ni être mis à jour. Le numéro de version suit le numéro du run.
+
 Pour exporter en local : dans Godot, ouvrir *Éditeur → Gérer les modèles d'export* pour les installer, renseigner le SDK Android dans les paramètres de l'éditeur, puis faire *Projet → Exporter → Android*.
 
 ## Tests
@@ -58,6 +64,7 @@ Pour exporter en local : dans Godot, ouvrir *Éditeur → Gérer les modèles d'
 godot --headless --editor --quit           # import initial
 SIM_MINUTES=30 godot --headless -s tests/sim_test.gd
 SIM_START=montreal SIM_MINUTES=10 godot --headless -s tests/sim_test.gd   # partie commencée à Montréal
+godot --headless -s tests/save_test.gd      # anciennes parties, sauvegarde coupée ou abîmée
 godot --headless -s tests/build_test.gd     # pose, déplacement, vente, sauvegarde du plan libre
 ```
 
