@@ -21,8 +21,18 @@ func _process(_delta: float) -> bool:
 		return false
 	var game = root.get_node("Game")
 	var main = root.get_node("Main")
+	# SIM_START=montreal : commence directement dans cet aéroport (lignes précédentes ouvertes).
+	var start := OS.get_environment("SIM_START")
+	if start != "":
+		for a in GameData.AIRPORTS:
+			game._ensure_airport(a["id"])
+			if a["id"] == start:
+				break
+		game.coins = GameData.airport_def(start)["open_cost"] * 0.02
+		game.travel_to(start)
 	var view = main.airport_view
 	view.set_process(false)
+	var totals := {"events": 0, "arr": 0, "dep": 0, "seats": 0}
 	var dt := 1.0 / 30.0
 	var minutes := int(OS.get_environment("SIM_MINUTES")) if OS.get_environment("SIM_MINUTES") != "" else 20
 	var ok := true
@@ -31,19 +41,29 @@ func _process(_delta: float) -> bool:
 		var pax_before: int = game.stats["pax"]
 		var seats_before: int = view.seats_flown
 		for i in 60 * 30:
+			if view != main.airport_view:
+				# Changement d'aéroport : nouvelle vue, on garde les compteurs de l'ancienne.
+				totals["events"] += view.events_claimed
+				totals["arr"] += view.buses_done["arr"]
+				totals["dep"] += view.buses_done["dep"]
+				totals["seats"] += view.seats_flown
+				seats_before -= view.seats_flown
+				view = main.airport_view
+				view.set_process(false)
 			view.step(dt)
 			game.time_offset += dt
 			game._process(dt)
 			if i % 30 == 0:
-				_greedy_buy(game)
+				_greedy_buy(game, view)
 				# Le joueur touche les événements avec quelques secondes de retard.
 				for e in view.events.size():
 					if view.events[e]["t"] > 3.0:
 						view.claim_event(e)
 						break
-		print("min %2d | %-9s | coins %-8s | gagné/min %-8s | vols %d | pax %d | pax en terminal %d | portes %d | événements %d | remplissage %d%% | bus %s | trottoir %d" % [
+		print("min %2d | %-9s | coins %-8s | gagné/min %-8s | dépenses/min %-8s | vols %d | pax %d | pax en terminal %d | portes %d | événements %d | remplissage %d%% | bus %s | trottoir %d" % [
 			m + 1, game.current_airport, GameData.fmt(game.coins), GameData.fmt(game.stats["earned"] - before),
-			game.stats["flights"], game.stats["pax"], view.pax.size(), game.gate_count(), view.events_claimed,
+			GameData.fmt(game.upkeep_per_min()),
+			game.stats["flights"], game.stats["pax"], view.pax.size(), game.gate_count(), totals["events"] + view.events_claimed,
 			roundi(100.0 * (game.stats["pax"] - pax_before) / maxf(1, view.seats_flown - seats_before)),
 			view.buses_done, view.curb.size()])
 		if OS.get_environment("SIM_DEBUG") != "":
@@ -57,13 +77,14 @@ func _process(_delta: float) -> bool:
 	if game.stats["flights"] < 10:
 		push_error("Trop peu de vols : %d" % game.stats["flights"])
 		ok = false
-	if view.events_claimed < minutes / 2:
-		push_error("Trop peu d'événements touchés : %d" % view.events_claimed)
+	var events: int = totals["events"] + view.events_claimed
+	if events < minutes / 2:
+		push_error("Trop peu d'événements touchés : %d" % events)
 		ok = false
-	if game.airports["lyon"]["upgrades"]["gates"] < 1:
+	if start == "" and game.airports["lyon"]["upgrades"]["gates"] < 1:
 		push_error("La deuxième porte de Lyon n'a jamais été achetée")
 		ok = false
-	if view.buses_done["arr"] < 3 or view.buses_done["dep"] < 3:
+	if totals["arr"] + view.buses_done["arr"] < 3 or totals["dep"] + view.buses_done["dep"] < 3:
 		push_error("Les bus ne tournent pas : %s" % view.buses_done)
 		ok = false
 	if game.stats["earned"] <= 1000.0:
@@ -85,7 +106,7 @@ func _process(_delta: float) -> bool:
 	return true
 
 
-func _greedy_buy(game) -> void:
+func _greedy_buy(game, view) -> void:
 	for _n in 5:
 		# Ouvrir la ligne suivante si possible
 		for a in GameData.AIRPORTS:
@@ -98,13 +119,25 @@ func _greedy_buy(game) -> void:
 				best_cost = game.upgrade_cost(k)
 				best = k
 		var zone := ""
-		for z in game.zone_ids():
-			if not game.zone_open(z) and game.zone_cost(z) < best_cost:
-				best_cost = game.zone_cost(z)
-				zone = z
+		var item := ""
+		if game.is_free_build():
+			# Plan libre : postes, salles et commerces se posent sur la grille.
+			var items: Array = GameData.BUILD_ORDER.filter(func(k): return k != "plant") + game.zone_ids()
+			for k in items:
+				if not game.build_maxed(k) and game.build_cost(k) < best_cost and view.find_spot(k) != null:
+					best_cost = game.build_cost(k)
+					item = k
+		else:
+			for z in game.zone_ids():
+				if not game.zone_open(z) and game.zone_cost(z) < best_cost:
+					best_cost = game.zone_cost(z)
+					zone = z
 		if best_cost > game.coins:
 			return
-		if zone != "":
+		if item != "":
+			if not view.auto_place(item):
+				return
+		elif zone != "":
 			game.buy_zone(zone)
 		else:
 			game.buy_upgrade(best)

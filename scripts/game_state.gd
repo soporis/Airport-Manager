@@ -12,7 +12,7 @@ const SAVE_VERSION := 1
 var coins: float = GameData.START_COINS
 var gems: int = GameData.START_GEMS
 var current_airport: String = "lyon"
-## id -> {"upgrades": {key: lv}, "zones": {key: bool}}
+## id -> {"upgrades": {key: lv}, "zones": {key: bool}, "layout": [{k, x, y, paid}] (plan libre)}
 var airports: Dictionary = {}
 var crew: Dictionary = {}
 var boost_until: float = 0.0
@@ -26,6 +26,11 @@ var income_per_min: float = 0.0
 var offline_reward: float = 0.0
 var offline_seconds: float = 0.0
 
+## Comptes (à partir de Séoul) : écritures de la dernière minute [t, catégorie, montant].
+var _ledger_recent: Array = []
+var _upkeep_flush := 0.0
+var _arrived_at := 0.0
+
 var _save_timer := 0.0
 var _passive_acc := 0.0
 var disable_save := false
@@ -33,6 +38,7 @@ var disable_save := false
 
 func _ready() -> void:
 	_ensure_airport("lyon")
+	_arrived_at = now()
 	if not disable_save:
 		load_game()
 
@@ -42,6 +48,7 @@ func _process(delta: float) -> void:
 	if _passive_acc >= 1.0:
 		earn(_passive_acc, false)
 		_passive_acc = 0.0
+	_pay_upkeep(delta)
 	_save_timer += delta
 	if _save_timer >= 10.0:
 		_save_timer = 0.0
@@ -72,6 +79,8 @@ func _ensure_airport(id: String) -> void:
 		for z in GameData.airport_zones(id):
 			zones[z] = false
 		airports[id] = {"upgrades": ups, "zones": zones}
+		if GameData.is_free_build(id):
+			airports[id]["layout"] = GameData.starter_layout(id)
 
 
 func is_open(id: String) -> bool:
@@ -106,9 +115,11 @@ func travel_to(id: String) -> void:
 	if not is_open(id) or id == current_airport:
 		return
 	# L'aéroport quitté continue de tourner "en gestion automatique" à son rythme actuel.
-	airports[current_airport]["ipm"] = income_per_min / boost_mult()
+	airports[current_airport]["ipm"] = base_income_per_min()
 	current_airport = id
 	_recent.clear()
+	_ledger_recent.clear()
+	_arrived_at = now()
 	income_per_min = 0.0
 	airport_changed.emit()
 	changed.emit()
@@ -130,8 +141,15 @@ func upgrade_cost(key: String) -> float:
 	return u["base_cost"] * pow(u["growth"], lv(key)) * airport_def()["cost_mult"]
 
 
+## Améliorations sans objet dans l'aéroport actuel (en plan libre, on pose les postes soi-même).
+func upgrade_hidden(key: String) -> bool:
+	return key == "desks" and is_free_build()
+
+
 ## Niveau maximal d'une amélioration dans l'aéroport actuel.
 func upgrade_max(key: String) -> int:
+	if upgrade_hidden(key):
+		return 0
 	if key == "gates":
 		return int(airport_def()["gates"]) - 1
 	return int(GameData.UPGRADES[key]["max"])
@@ -180,6 +198,179 @@ func open_zones() -> Array:
 		if zone_open(z):
 			out.append(z)
 	return out
+
+
+# --- Plan libre -------------------------------------------------------------
+
+func is_free_build(id := "") -> bool:
+	return GameData.is_free_build(current_airport if id == "" else id)
+
+
+## Éléments posés dans l'aéroport actuel : [{k, x, y, paid}].
+func layout() -> Array:
+	return airports[current_airport].get("layout", [])
+
+
+func build_count(k: String) -> int:
+	var n := 0
+	for e in layout():
+		if e["k"] == k:
+			n += 1
+	return n
+
+
+func build_max(k: String) -> int:
+	return 1 if GameData.ZONES.has(k) else int(GameData.BUILD_ITEMS[k]["max"])
+
+
+func build_maxed(k: String) -> bool:
+	return build_count(k) >= build_max(k)
+
+
+func build_cost(k: String) -> float:
+	if GameData.ZONES.has(k):
+		return zone_cost(k)
+	var d: Dictionary = GameData.BUILD_ITEMS[k]
+	var extra := maxi(0, build_count(k) - GameData.starter_count(k))
+	return float(d["base_cost"]) * pow(float(d["growth"]), extra) * airport_def()["cost_mult"]
+
+
+## Achète et pose un élément en (x, y). La validité de l'emplacement est vérifiée par la vue.
+func place_item(k: String, x: int, y: int, free := false) -> Dictionary:
+	if build_maxed(k):
+		return {}
+	var cost := 0.0 if free else build_cost(k)
+	if not spend(cost):
+		return {}
+	var e := {"k": k, "x": x, "y": y, "paid": cost}
+	layout().append(e)
+	if GameData.ZONES.has(k):
+		airports[current_airport]["zones"][k] = true
+	if cost > 0.0:
+		_ledger_add("mobilier", -cost)
+	changed.emit()
+	return e
+
+
+func move_item(e: Dictionary, x: int, y: int) -> void:
+	e["x"] = x
+	e["y"] = y
+	changed.emit()
+
+
+## Raison pour laquelle un élément ne peut pas être vendu, ou "" s'il le peut.
+func sell_block_reason(e: Dictionary) -> String:
+	var k: String = e["k"]
+	if GameData.ZONES.has(k):
+		return "Les commerces se déplacent mais ne se vendent pas"
+	if k != "plant" and (k != "passport" or airport_def()["passport"]) and build_count(k) <= 1:
+		return "Il faut garder au moins un élément de ce type"
+	return ""
+
+
+func sell_refund(e: Dictionary) -> float:
+	return float(e.get("paid", 0.0)) * GameData.SELL_REFUND
+
+
+func sell_item(e: Dictionary) -> bool:
+	if sell_block_reason(e) != "":
+		return false
+	var lay := layout()
+	var i := lay.find(e)
+	if i < 0:
+		return false
+	lay.remove_at(i)
+	coins += sell_refund(e)
+	_ledger_add("reventes", sell_refund(e))
+	changed.emit()
+	return true
+
+
+# --- Comptes ---------------------------------------------------------------
+
+func has_ledger(id := "") -> bool:
+	return GameData.has_ledger(current_airport if id == "" else id)
+
+
+## Dépenses récurrentes de l'aéroport actuel : [[catégorie, libellé, montant/min], ...].
+func upkeep_items() -> Array:
+	if not has_ledger():
+		return []
+	var m: float = airport_def()["mult"]
+	var desks := 0
+	var care := 0.0
+	for e in layout():
+		var k: String = e["k"]
+		if not GameData.ZONES.has(k) and GameData.BUILD_ITEMS[k]["kind"] == "desk":
+			desks += 1
+		else:
+			care += GameData.item_upkeep(k)
+	return [
+		["salaires", "%d agents" % desks, desks * GameData.UPKEEP["desk"] * m],
+		["entretien", "Salles, commerces, décor", care * m],
+		["redevances", "%d portes" % gate_count(), gate_count() * GameData.UPKEEP["gate"] * m],
+	]
+
+
+func upkeep_per_min() -> float:
+	var t := 0.0
+	for it in upkeep_items():
+		t += float(it[2])
+	return t
+
+
+## Dépense récurrente d'un élément de plan dans l'aéroport actuel, par minute.
+func item_upkeep(k: String) -> float:
+	return GameData.item_upkeep(k) * airport_def()["mult"] if has_ledger() else 0.0
+
+
+func _pay_upkeep(delta: float) -> void:
+	if not has_ledger() or not airports.has(current_airport):
+		return
+	var cost := upkeep_per_min() / 60.0 * delta
+	if cost <= 0.0:
+		return
+	coins = maxf(0.0, coins - cost)
+	_upkeep_flush += delta
+	if _upkeep_flush >= 1.0:
+		for it in upkeep_items():
+			_ledger_add(it[0], -float(it[2]) / 60.0 * _upkeep_flush)
+		_upkeep_flush = 0.0
+
+
+func _ledger_add(cat: String, amount: float) -> void:
+	if not has_ledger():
+		return
+	var t := now()
+	_ledger_recent.append([t, cat, amount])
+	while _ledger_recent.size() > 0 and t - float(_ledger_recent[0][0]) > 60.0:
+		_ledger_recent.pop_front()
+	var tot: Dictionary = airports[current_airport].get("ledger", {})
+	tot[cat] = float(tot.get(cat, 0.0)) + amount
+	airports[current_airport]["ledger"] = tot
+
+
+## Montants par catégorie sur la dernière minute (ramenés à une minute au début).
+func ledger_minute() -> Dictionary:
+	var out := {}
+	var t := now()
+	for e in _ledger_recent:
+		if t - float(e[0]) <= 60.0:
+			out[e[1]] = float(out.get(e[1], 0.0)) + float(e[2])
+	var window := clampf(t - _arrived_at, 10.0, 60.0)
+	for k in out:
+		out[k] = float(out[k]) * 60.0 / window
+	return out
+
+
+## Totaux depuis l'ouverture de l'aéroport, par catégorie.
+func ledger_totals() -> Dictionary:
+	return airports[current_airport].get("ledger", {})
+
+
+## Bénéfice par minute : recettes moins dépenses récurrentes (sans les achats ponctuels).
+func base_income_per_min() -> float:
+	return maxf(0.0, income_per_min / boost_mult() - upkeep_per_min())
 
 
 # --- Équipage --------------------------------------------------------------
@@ -285,12 +476,13 @@ func passive_income_per_min() -> float:
 	return total
 
 
-func earn(amount: float, track := true) -> void:
+func earn(amount: float, track := true, cat := "billets") -> void:
 	coins += amount
 	stats["earned"] = float(stats["earned"]) + amount
 	if not track:
 		changed.emit()
 		return
+	_ledger_add(cat, amount)
 	var t := now()
 	_recent.append([t, amount])
 	while _recent.size() > 0 and t - float(_recent[0][0]) > 60.0:
@@ -339,7 +531,7 @@ func to_dict() -> Dictionary:
 		"boost_ready_at": boost_ready_at,
 		"chest_ready_at": chest_ready_at,
 		"stats": stats,
-		"income_per_min": income_per_min / boost_mult(),
+		"income_per_min": base_income_per_min(),
 		"saved_at": now(),
 	}
 
@@ -358,10 +550,22 @@ func from_dict(d: Dictionary) -> void:
 			if GameData.UPGRADES.has(k):
 				airports[id]["upgrades"][k] = int(ups[k])
 		airports[id]["ipm"] = float(a[id].get("ipm", 0.0))
+		var led = a[id].get("ledger")
+		if led is Dictionary:
+			var tot := {}
+			for c in led:
+				tot[str(c)] = float(led[c])
+			airports[id]["ledger"] = tot
 		var zones: Dictionary = a[id].get("zones", {})
 		for z in zones:
 			if airports[id]["zones"].has(z):
 				airports[id]["zones"][z] = bool(zones[z])
+		if GameData.is_free_build(id) and a[id].get("layout") is Array:
+			var lay := []
+			for e in a[id]["layout"]:
+				if e is Dictionary and (GameData.BUILD_ITEMS.has(str(e.get("k", ""))) or airports[id]["zones"].has(str(e.get("k", "")))):
+					lay.append({"k": str(e["k"]), "x": int(e.get("x", 0)), "y": int(e.get("y", 0)), "paid": float(e.get("paid", 0.0))})
+			airports[id]["layout"] = lay
 	_ensure_airport("lyon")
 	current_airport = str(d.get("current", "lyon"))
 	if not airports.has(current_airport):
@@ -423,6 +627,7 @@ func reset_game() -> void:
 	chest_ready_at = 0.0
 	stats = {"pax": 0, "flights": 0, "earned": 0.0}
 	_recent.clear()
+	_ledger_recent.clear()
 	income_per_min = 0.0
 	save_game()
 	airport_changed.emit()
